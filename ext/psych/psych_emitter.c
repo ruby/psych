@@ -16,33 +16,40 @@ static ID id_line_width;
 static ID id_indentation;
 static ID id_canonical;
 
-static void emit(yaml_emitter_t * emitter, yaml_event_t * event)
-{
-    if(!yaml_emitter_emit(emitter, event))
-        rb_raise(rb_eRuntimeError, "%s", emitter->problem);
-}
+/* libyaml calls the output's #write in the middle of an event, so #write can
+ * call back into the same emitter, and libyaml would then process and free
+ * the event the outer call is still working on.  #write is the only place
+ * Ruby code runs inside libyaml, so keep a flag around it to reject such a
+ * call. */
+typedef struct {
+    yaml_emitter_t yaml_emitter;
+    int writing;
+} psych_emitter_t;
 
-static int writer(void *ctx, unsigned char *buffer, size_t size)
+static void emit(psych_emitter_t * emitter, yaml_event_t * event)
 {
-    VALUE self = (VALUE)ctx, io = rb_attr_get(self, id_io);
-    VALUE str = rb_enc_str_new((const char *)buffer, (rb_len_t)size, rb_utf8_encoding());
-    VALUE wrote = rb_funcall(io, id_write, 1, str);
-    return (int)NUM2INT(wrote);
+    if (emitter->writing) {
+        yaml_event_delete(event);
+        rb_raise(rb_const_get(mPsych, rb_intern("Exception")),
+                "emitter is already emitting, it cannot be reused from the output's write");
+    }
+    if(!yaml_emitter_emit(&emitter->yaml_emitter, event))
+        rb_raise(rb_eRuntimeError, "%s", emitter->yaml_emitter.problem);
 }
 
 static void dealloc(void * ptr)
 {
-    yaml_emitter_t * emitter;
+    psych_emitter_t * emitter;
 
-    emitter = (yaml_emitter_t *)ptr;
-    yaml_emitter_delete(emitter);
+    emitter = (psych_emitter_t *)ptr;
+    yaml_emitter_delete(&emitter->yaml_emitter);
     xfree(emitter);
 }
 
 #if 0
 static size_t memsize(const void *ptr)
 {
-    const yaml_emitter_t *emitter = ptr;
+    const psych_emitter_t *emitter = ptr;
     /* TODO: calculate emitter's size */
     return 0;
 }
@@ -57,14 +64,55 @@ static const rb_data_type_t psych_emitter_type = {
 #endif
 };
 
+struct writer_args {
+    VALUE io;
+    VALUE str;
+    int wrote;
+};
+
+static VALUE writer_body(VALUE ptr)
+{
+    struct writer_args * args = (struct writer_args *)ptr;
+
+    args->wrote = NUM2INT(rb_funcall(args->io, id_write, 1, args->str));
+
+    return Qnil;
+}
+
+static VALUE writer_ensure(VALUE ptr)
+{
+    psych_emitter_t * emitter = (psych_emitter_t *)ptr;
+
+    emitter->writing = 0;
+
+    return Qnil;
+}
+
+static int writer(void *ctx, unsigned char *buffer, size_t size)
+{
+    VALUE self = (VALUE)ctx;
+    psych_emitter_t * emitter;
+    struct writer_args args;
+
+    TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
+
+    args.io  = rb_attr_get(self, id_io);
+    args.str = rb_enc_str_new((const char *)buffer, (rb_len_t)size, rb_utf8_encoding());
+
+    emitter->writing = 1;
+    rb_ensure(writer_body, (VALUE)&args, writer_ensure, (VALUE)emitter);
+
+    return args.wrote;
+}
+
 static VALUE allocate(VALUE klass)
 {
-    yaml_emitter_t * emitter;
-    VALUE obj = TypedData_Make_Struct(klass, yaml_emitter_t, &psych_emitter_type, emitter);
+    psych_emitter_t * emitter;
+    VALUE obj = TypedData_Make_Struct(klass, psych_emitter_t, &psych_emitter_type, emitter);
 
-    yaml_emitter_initialize(emitter);
-    yaml_emitter_set_unicode(emitter, 1);
-    yaml_emitter_set_indent(emitter, 2);
+    yaml_emitter_initialize(&emitter->yaml_emitter);
+    yaml_emitter_set_unicode(&emitter->yaml_emitter, 1);
+    yaml_emitter_set_indent(&emitter->yaml_emitter, 2);
 
     return obj;
 }
@@ -75,26 +123,26 @@ static VALUE allocate(VALUE klass)
  */
 static VALUE initialize(int argc, VALUE *argv, VALUE self)
 {
-    yaml_emitter_t * emitter;
+    psych_emitter_t * emitter;
     VALUE io, options;
     VALUE line_width;
     VALUE indent;
     VALUE canonical;
 
-    TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
+    TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
     if (rb_scan_args(argc, argv, "11", &io, &options) == 2) {
         line_width = rb_funcall(options, id_line_width, 0);
         indent     = rb_funcall(options, id_indentation, 0);
         canonical  = rb_funcall(options, id_canonical, 0);
 
-        yaml_emitter_set_width(emitter, NUM2INT(line_width));
-        yaml_emitter_set_indent(emitter, NUM2INT(indent));
-        yaml_emitter_set_canonical(emitter, Qtrue == canonical ? 1 : 0);
+        yaml_emitter_set_width(&emitter->yaml_emitter, NUM2INT(line_width));
+        yaml_emitter_set_indent(&emitter->yaml_emitter, NUM2INT(indent));
+        yaml_emitter_set_canonical(&emitter->yaml_emitter, Qtrue == canonical ? 1 : 0);
     }
 
     rb_ivar_set(self, id_io, io);
-    yaml_emitter_set_output(emitter, writer, (void *)self);
+    yaml_emitter_set_output(&emitter->yaml_emitter, writer, (void *)self);
 
     return self;
 }
@@ -107,9 +155,9 @@ static VALUE initialize(int argc, VALUE *argv, VALUE self)
  */
 static VALUE start_stream(VALUE self, VALUE encoding)
 {
-    yaml_emitter_t * emitter;
+    psych_emitter_t * emitter;
     yaml_event_t event;
-    TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
+    TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
     Check_Type(encoding, T_FIXNUM);
 
     yaml_stream_start_event_initialize(&event, (yaml_encoding_t)NUM2INT(encoding));
@@ -127,9 +175,9 @@ static VALUE start_stream(VALUE self, VALUE encoding)
  */
 static VALUE end_stream(VALUE self)
 {
-    yaml_emitter_t * emitter;
+    psych_emitter_t * emitter;
     yaml_event_t event;
-    TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
+    TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
     yaml_stream_end_event_initialize(&event);
 
@@ -155,11 +203,11 @@ static VALUE start_document_try(VALUE d)
     VALUE tags = data->tags;
     VALUE imp = data->imp;
 
-    yaml_emitter_t * emitter;
+    psych_emitter_t * emitter;
     yaml_tag_directive_t * tail = NULL;
     yaml_event_t event;
     yaml_version_directive_t version_directive;
-    TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
+    TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
     Check_Type(version, T_ARRAY);
 
@@ -258,9 +306,9 @@ static VALUE start_document(VALUE self, VALUE version, VALUE tags, VALUE imp)
  */
 static VALUE end_document(VALUE self, VALUE imp)
 {
-    yaml_emitter_t * emitter;
+    psych_emitter_t * emitter;
     yaml_event_t event;
-    TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
+    TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
     yaml_document_end_event_initialize(&event, imp ? 1 : 0);
 
@@ -285,10 +333,10 @@ static VALUE scalar(
         VALUE quoted,
         VALUE style
         ) {
-    yaml_emitter_t * emitter;
+    psych_emitter_t * emitter;
     yaml_event_t event;
     rb_encoding *encoding;
-    TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
+    TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
     Check_Type(value, T_STRING);
 
@@ -337,7 +385,7 @@ static VALUE start_sequence(
         VALUE implicit,
         VALUE style
         ) {
-    yaml_emitter_t * emitter;
+    psych_emitter_t * emitter;
     yaml_event_t event;
 
     rb_encoding * encoding = rb_utf8_encoding();
@@ -352,7 +400,7 @@ static VALUE start_sequence(
         tag = rb_str_export_to_enc(tag, encoding);
     }
 
-    TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
+    TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
     yaml_sequence_start_event_initialize(
             &event,
@@ -375,9 +423,9 @@ static VALUE start_sequence(
  */
 static VALUE end_sequence(VALUE self)
 {
-    yaml_emitter_t * emitter;
+    psych_emitter_t * emitter;
     yaml_event_t event;
-    TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
+    TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
     yaml_sequence_end_event_initialize(&event);
 
@@ -400,11 +448,11 @@ static VALUE start_mapping(
         VALUE implicit,
         VALUE style
         ) {
-    yaml_emitter_t * emitter;
+    psych_emitter_t * emitter;
     yaml_event_t event;
     rb_encoding *encoding;
 
-    TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
+    TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
     encoding = rb_utf8_encoding();
 
@@ -439,9 +487,9 @@ static VALUE start_mapping(
  */
 static VALUE end_mapping(VALUE self)
 {
-    yaml_emitter_t * emitter;
+    psych_emitter_t * emitter;
     yaml_event_t event;
-    TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
+    TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
     yaml_mapping_end_event_initialize(&event);
 
@@ -458,9 +506,9 @@ static VALUE end_mapping(VALUE self)
  */
 static VALUE alias(VALUE self, VALUE anchor)
 {
-    yaml_emitter_t * emitter;
+    psych_emitter_t * emitter;
     yaml_event_t event;
-    TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
+    TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
     if(!NIL_P(anchor)) {
         Check_Type(anchor, T_STRING);
@@ -483,10 +531,10 @@ static VALUE alias(VALUE self, VALUE anchor)
  */
 static VALUE set_canonical(VALUE self, VALUE style)
 {
-    yaml_emitter_t * emitter;
-    TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
+    psych_emitter_t * emitter;
+    TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
-    yaml_emitter_set_canonical(emitter, Qtrue == style ? 1 : 0);
+    yaml_emitter_set_canonical(&emitter->yaml_emitter, Qtrue == style ? 1 : 0);
 
     return style;
 }
@@ -497,10 +545,10 @@ static VALUE set_canonical(VALUE self, VALUE style)
  */
 static VALUE canonical(VALUE self)
 {
-    yaml_emitter_t * emitter;
-    TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
+    psych_emitter_t * emitter;
+    TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
-    return (emitter->canonical == 0) ? Qfalse : Qtrue;
+    return (emitter->yaml_emitter.canonical == 0) ? Qfalse : Qtrue;
 }
 
 /* call-seq: emitter.indentation = level
@@ -510,10 +558,10 @@ static VALUE canonical(VALUE self)
  */
 static VALUE set_indentation(VALUE self, VALUE level)
 {
-    yaml_emitter_t * emitter;
-    TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
+    psych_emitter_t * emitter;
+    TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
-    yaml_emitter_set_indent(emitter, NUM2INT(level));
+    yaml_emitter_set_indent(&emitter->yaml_emitter, NUM2INT(level));
 
     return level;
 }
@@ -524,10 +572,10 @@ static VALUE set_indentation(VALUE self, VALUE level)
  */
 static VALUE indentation(VALUE self)
 {
-    yaml_emitter_t * emitter;
-    TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
+    psych_emitter_t * emitter;
+    TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
-    return INT2NUM(emitter->best_indent);
+    return INT2NUM(emitter->yaml_emitter.best_indent);
 }
 
 /* call-seq: emitter.line_width
@@ -536,10 +584,10 @@ static VALUE indentation(VALUE self)
  */
 static VALUE line_width(VALUE self)
 {
-    yaml_emitter_t * emitter;
-    TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
+    psych_emitter_t * emitter;
+    TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
-    return INT2NUM(emitter->best_width);
+    return INT2NUM(emitter->yaml_emitter.best_width);
 }
 
 /* call-seq: emitter.line_width = width
@@ -548,10 +596,10 @@ static VALUE line_width(VALUE self)
  */
 static VALUE set_line_width(VALUE self, VALUE width)
 {
-    yaml_emitter_t * emitter;
-    TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
+    psych_emitter_t * emitter;
+    TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
-    yaml_emitter_set_width(emitter, NUM2INT(width));
+    yaml_emitter_set_width(&emitter->yaml_emitter, NUM2INT(width));
 
     return width;
 }
