@@ -83,6 +83,8 @@ module Psych
         when '!ruby/object:BigDecimal'
           require 'bigdecimal' unless defined? BigDecimal
           class_loader.big_decimal._load o.value
+        when "!ruby/object:Time"
+          @ss.parse_time(o.value)
         when "!ruby/object:DateTime"
           class_loader.date_time
           t = @ss.parse_time(o.value)
