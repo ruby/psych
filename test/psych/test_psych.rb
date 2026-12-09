@@ -93,6 +93,24 @@ class TestPsych < Psych::TestCase
     assert_equal things, Psych.safe_load_stream(stream)
   end
 
+  def test_dump_stream_empty
+    assert_equal '', Psych.dump_stream
+  end
+
+  def test_dump_stream_empty_round_trip
+    assert_equal [], Psych.safe_load_stream('')
+    assert_equal '', Psych.dump_stream(*Psych.safe_load_stream(''))
+  end
+
+  def test_dump_stream_comment_only_round_trip
+    assert_equal [], Psych.safe_load_stream("# Comment only.\n")
+    assert_equal '', Psych.dump_stream(*Psych.safe_load_stream("# Comment only.\n"))
+  end
+
+  def test_dump_stream_non_empty_unchanged
+    assert_equal "--- 22\n--- {}\n", Psych.dump_stream(22, {})
+  end
+
   def test_dump_file
     hash = {'hello' => 'TGIF!'}
     Tempfile.create('fun.yml') do |io|

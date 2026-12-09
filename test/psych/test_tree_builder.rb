@@ -87,6 +87,18 @@ module Psych
       assert_location 7, 2, 7, 4, al
     end
 
+    def test_end_stream_without_start_stream_raises
+      builder = TreeBuilder.new
+
+      # Ending a stream that was never started is a lifecycle error, exactly
+      # as it is on master: the builder has no node to close.  It must not
+      # silently materialize an empty stream instead.
+      assert_raise(::NoMethodError) do
+        builder.end_stream
+      end
+      assert_nil builder.root
+    end
+
     private
     def assert_location(start_line, start_column, end_line, end_column, node)
       assert_equal start_line, node.start_line
