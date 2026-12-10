@@ -86,12 +86,6 @@ module Psych
       end
 
       def finish
-        # When no document was pushed the stream was never started, so ending
-        # it here would be an unmatched end event.  Start the stream first, the
-        # same way #push does, so that tree builders see an ordinary
-        # started-then-ended stream.  Streaming emitters keep their own
-        # lifecycle and still require an explicit #start.
-        start if !started? && tree_building?
         @emitter.end_stream.tap do
           @finished = true
         end
@@ -428,15 +422,6 @@ module Psych
       end
 
       private
-
-      # Whether the emitter is collecting a parse tree rather than writing
-      # directly to an IO.  Tree builders need a started stream in order to
-      # produce a root node, so an empty tree has to start one before ending
-      # it.  Streaming emitters (Psych::Stream and friends) have their own
-      # lifecycle and require an explicit #start.
-      def tree_building?
-        @emitter.is_a?(Psych::TreeBuilder)
-      end
 
       def binary? string
         string.encoding == Encoding::ASCII_8BIT && !string.ascii_only?

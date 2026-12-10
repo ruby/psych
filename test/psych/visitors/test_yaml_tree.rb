@@ -26,16 +26,6 @@ module Psych
         assert_equal t, @v.tree
       end
 
-      def test_tree_with_no_documents
-        v = Visitors::YAMLTree.create
-        tree = v.tree
-
-        assert_instance_of Psych::Nodes::Stream, tree
-        assert_equal [], tree.children
-        assert_equal Psych::Nodes::Stream::UTF8, tree.encoding
-        assert_equal '', tree.yaml
-      end
-
       def test_yaml_tree_can_take_an_emitter
         io = StringIO.new
         e  = Psych::Emitter.new io
