@@ -94,17 +94,24 @@ class TestPsych < Psych::TestCase
   end
 
   def test_dump_stream_empty
-    assert_equal '', Psych.dump_stream
+    error = assert_raise(ArgumentError) do
+      Psych.dump_stream
+    end
+    assert_equal 'expected at least one document', error.message
   end
 
   def test_dump_stream_empty_round_trip
     assert_equal [], Psych.safe_load_stream('')
-    assert_equal '', Psych.dump_stream(*Psych.safe_load_stream(''))
+    assert_raise(ArgumentError) do
+      Psych.dump_stream(*Psych.safe_load_stream(''))
+    end
   end
 
   def test_dump_stream_comment_only_round_trip
     assert_equal [], Psych.safe_load_stream("# Comment only.\n")
-    assert_equal '', Psych.dump_stream(*Psych.safe_load_stream("# Comment only.\n"))
+    assert_raise(ArgumentError) do
+      Psych.dump_stream(*Psych.safe_load_stream("# Comment only.\n"))
+    end
   end
 
   def test_dump_stream_non_empty_unchanged
