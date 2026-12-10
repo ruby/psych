@@ -33,6 +33,7 @@ module Psych
         @class_loader = class_loader
         @symbolize_names = symbolize_names
         @freeze = freeze
+        @pending_anchors = freeze ? {} : nil
       end
 
       def accept target
@@ -48,10 +49,20 @@ module Psych
           end
         end
 
-        # Classes and modules named by !ruby/class and !ruby/module are shared
-        # by the whole process, not created by this load, so leave them alone.
-        result = deduplicate(result).freeze if @freeze && !(Module === result)
+        if @freeze
+          # A recursive alias can refer to a collection that is still being built.
+          return result if target.alias? && @pending_anchors.key?(target.anchor)
+
+          # Classes and modules named by !ruby/class and !ruby/module are shared
+          # by the whole process, not created by this load, so leave them alone.
+          result = deduplicate(result).freeze unless Module === result
+        end
         result
+      ensure
+        if @pending_anchors && target.respond_to?(:anchor)
+          anchor = target.anchor
+          @pending_anchors.delete(anchor) if @pending_anchors[anchor].equal?(target)
+        end
       end
 
       def deserialize o
@@ -377,7 +388,10 @@ module Psych
       private
 
       def register node, object
-        @st[node.anchor] = object if node.anchor
+        if node.anchor
+          @st[node.anchor] = object
+          @pending_anchors[node.anchor] = node if @pending_anchors
+        end
         object
       end
 

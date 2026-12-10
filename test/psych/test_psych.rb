@@ -247,6 +247,32 @@ class TestPsych < Psych::TestCase
     assert_predicate data['foo'].first, :frozen?
   end
 
+  def test_load_freeze_with_recursive_mapping
+    data = Psych.safe_load(<<~YAML, aliases: true, freeze: true)
+      settings: &settings
+        <<: *settings
+        self: *settings
+        name: sample
+    YAML
+    settings = data.fetch('settings')
+    assert_same settings, settings.fetch('self')
+    assert_equal 'sample', settings.fetch('name')
+    assert_predicate settings, :frozen?
+  end
+
+  def test_load_freeze_with_recursive_sequence
+    items = Psych.safe_load('&items [*items, sample]', aliases: true, freeze: true)
+    assert_same items, items.first
+    assert_equal 'sample', items.last
+    assert_predicate items, :frozen?
+  end
+
+  def test_load_freeze_with_aliased_string
+    items = Psych.safe_load('[&name sample, *name]', aliases: true, freeze: true)
+    assert_same items.first, items.last
+    assert_predicate items.last, :frozen?
+  end
+
   def test_load_freeze_does_not_freeze_classes_or_modules
     klass = Class.new
     mod = Module.new
