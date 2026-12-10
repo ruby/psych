@@ -33,7 +33,7 @@ module Psych
         @class_loader = class_loader
         @symbolize_names = symbolize_names
         @freeze = freeze
-        @pending_anchors = {} if freeze
+        @pending_anchors = freeze ? {} : nil
       end
 
       def accept target
