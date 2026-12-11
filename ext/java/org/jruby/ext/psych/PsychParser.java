@@ -181,34 +181,32 @@ public class PsychParser extends RubyObject {
             return readerForString(context, (RubyString) yaml, loadSettings);
         }
 
-        // fall back on IOInputStream, using default charset
-        return readerForIO(context, yaml, loadSettings);
+        if (yaml instanceof RubyIO || yaml.respondsTo("read")) {
+            // fall back on IOInputStream, using default charset
+            return readerForIO(context, yaml, loadSettings);
+        }
+
+        // like StringValue in the C extension: anything else is converted with to_str
+        return readerForString(context, yaml.convertToString(), loadSettings);
     }
 
     private static StreamReader readerForIO(ThreadContext context, IRubyObject yaml, LoadSettings loadSettings) {
-        boolean isIO = yaml instanceof RubyIO;
-        if (isIO || yaml.respondsTo("read")) {
-            // default to UTF8 unless RubyIO has UTF16 as encoding
-            Charset charset = RubyEncoding.UTF8;
+        // default to UTF8 unless RubyIO has UTF16 as encoding
+        Charset charset = RubyEncoding.UTF8;
 
-            if (isIO) {
-                Encoding enc = ((RubyIO) yaml).getReadEncoding();
+        if (yaml instanceof RubyIO) {
+            Encoding enc = ((RubyIO) yaml).getReadEncoding();
 
-                // libyaml treats non-utf encodings as utf-8 and hopes for the best.
-                if (enc instanceof UTF16LEEncoding || enc instanceof UTF16BEEncoding) {
-                    charset = enc.getCharset();
-                }
+            // libyaml treats non-utf encodings as utf-8 and hopes for the best.
+            if (enc instanceof UTF16LEEncoding || enc instanceof UTF16BEEncoding) {
+                charset = enc.getCharset();
             }
-
-            CharsetDecoder decoder = charset.newDecoder();
-            decoder.onMalformedInput(CodingErrorAction.REPORT);
-
-            return new StreamReader(loadSettings, new InputStreamReader(new IOInputStream(yaml), decoder));
-        } else {
-            Ruby runtime = context.runtime;
-
-            throw runtime.newTypeError(yaml, runtime.getIO());
         }
+
+        CharsetDecoder decoder = charset.newDecoder();
+        decoder.onMalformedInput(CodingErrorAction.REPORT);
+
+        return new StreamReader(loadSettings, new InputStreamReader(new IOInputStream(yaml), decoder));
     }
 
     private static StreamReader readerForString(ThreadContext context, RubyString string, LoadSettings loadSettings) {
