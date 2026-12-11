@@ -115,7 +115,9 @@ class TestPsych < Psych::TestCase
   end
 
   def test_dump_stream_non_empty_unchanged
-    assert_equal "--- 22\n--- {}\n", Psych.dump_stream(22, {})
+    # Exact formatting of an empty mapping differs between backends
+    # (libyaml: "--- {}", libfyaml: "---\n{}"), so compare documents.
+    assert_equal [22, {}], Psych.load_stream(Psych.dump_stream(22, {}))
   end
 
   def test_dump_file
