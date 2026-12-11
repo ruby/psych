@@ -323,6 +323,14 @@ module Psych
       assert_called :end_stream
     end
 
+    def test_parse_to_str
+      yaml = Object.new
+      def yaml.to_str; "--- a" end
+
+      @parser.parse yaml
+      assert_equal %w[a], scalars(@parser.handler)
+    end
+
     def test_parse_io_returns_more_bytes_than_requested
       # An IO-like source whose #read returns more bytes than the size it was
       # asked for must not overflow libyaml's read buffer.
