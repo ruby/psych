@@ -622,6 +622,8 @@ module Psych
   #
   #   Psych.dump_stream("foo\n  ", {}) # => "--- ! \"foo\\n  \"\n--- {}\n"
   def self.dump_stream *objects
+    raise ArgumentError, "expected at least one document" if objects.empty?
+
     visitor = Psych::Visitors::YAMLTree.create({})
     objects.each do |o|
       visitor << o
