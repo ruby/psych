@@ -221,7 +221,8 @@ public class PsychParser extends RubyObject {
             enc = UTF8Encoding.INSTANCE;
         }
 
-        ByteArrayInputStream bais = new ByteArrayInputStream(byteList.getUnsafeBytes(), byteList.getBegin(), byteList.getRealSize());
+        // Copy, so a handler that modifies the string does not change the input.
+        ByteArrayInputStream bais = new ByteArrayInputStream(byteList.bytes());
 
         Charset charset = enc.getCharset();
 
