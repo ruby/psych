@@ -87,6 +87,15 @@ module Psych
       end
     end
 
+    def test_alias_arg_error
+      @emitter.start_stream Psych::Nodes::Stream::UTF8
+      @emitter.start_document [], [], false
+
+      assert_raise(TypeError) do
+        @emitter.alias(nil)
+      end
+    end
+
     def test_start_sequence_arg_error
       @emitter.start_stream Psych::Nodes::Stream::UTF8
       @emitter.start_document [], [], false
