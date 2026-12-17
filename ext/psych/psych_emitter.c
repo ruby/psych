@@ -37,6 +37,14 @@ static void emit(psych_emitter_t * emitter, yaml_event_t * event)
         rb_raise(rb_eRuntimeError, "%s", emitter->yaml_emitter.problem);
 }
 
+static void mark(void * ptr)
+{
+    psych_emitter_t * emitter = (psych_emitter_t *)ptr;
+
+    if(emitter->yaml_emitter.write_handler_data)
+        rb_gc_mark((VALUE)emitter->yaml_emitter.write_handler_data);
+}
+
 static void dealloc(void * ptr)
 {
     psych_emitter_t * emitter;
@@ -57,7 +65,7 @@ static size_t memsize(const void *ptr)
 
 static const rb_data_type_t psych_emitter_type = {
     "Psych/emitter",
-    {0, dealloc, 0,},
+    {mark, dealloc, 0,},
     0, 0,
 #ifdef RUBY_TYPED_FREE_IMMEDIATELY
     RUBY_TYPED_FREE_IMMEDIATELY,
@@ -160,7 +168,8 @@ static VALUE start_stream(VALUE self, VALUE encoding)
     TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
     Check_Type(encoding, T_FIXNUM);
 
-    yaml_stream_start_event_initialize(&event, (yaml_encoding_t)NUM2INT(encoding));
+    if(!yaml_stream_start_event_initialize(&event, (yaml_encoding_t)NUM2INT(encoding)))
+        rb_raise(rb_eRuntimeError, "failed to initialize stream start event");
 
     emit(emitter, &event);
 
@@ -179,7 +188,8 @@ static VALUE end_stream(VALUE self)
     yaml_event_t event;
     TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
-    yaml_stream_end_event_initialize(&event);
+    if(!yaml_stream_end_event_initialize(&event))
+        rb_raise(rb_eRuntimeError, "failed to initialize stream end event");
 
     emit(emitter, &event);
 
@@ -207,6 +217,8 @@ static VALUE start_document_try(VALUE d)
     yaml_tag_directive_t * tail = NULL;
     yaml_event_t event;
     yaml_version_directive_t version_directive;
+    yaml_version_directive_t * version_ptr = NULL;
+    VALUE strings = Qnil;
     TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
     Check_Type(version, T_ARRAY);
@@ -217,19 +229,22 @@ static VALUE start_document_try(VALUE d)
 
         version_directive.major = NUM2INT(major);
         version_directive.minor = NUM2INT(minor);
+        version_ptr = &version_directive;
     }
 
     if(RTEST(tags)) {
         rb_len_t i = 0;
         rb_len_t len;
+        rb_len_t count;
         rb_encoding * encoding = rb_utf8_encoding();
 
         Check_Type(tags, T_ARRAY);
 
         len = RARRAY_LEN(tags);
-        data->head = xcalloc((size_t)len, sizeof(yaml_tag_directive_t));
-        tail = data->head;
+        strings = rb_ary_new_capa(len * 2);
 
+        /* Convert every tag before taking any pointer: to_str can run
+         * arbitrary code, and the converted strings must stay reachable. */
         for(i = 0; i < len && i < RARRAY_LEN(tags); i++) {
             VALUE tuple = RARRAY_AREF(tags, i);
             VALUE name;
@@ -245,8 +260,17 @@ static VALUE start_document_try(VALUE d)
             value = RARRAY_AREF(tuple, 1);
             StringValue(name);
             StringValue(value);
-            name = rb_str_export_to_enc(name, encoding);
-            value = rb_str_export_to_enc(value, encoding);
+            rb_ary_push(strings, rb_str_export_to_enc(name, encoding));
+            rb_ary_push(strings, rb_str_export_to_enc(value, encoding));
+        }
+
+        count = RARRAY_LEN(strings) / 2;
+        data->head = xcalloc((size_t)count, sizeof(yaml_tag_directive_t));
+        tail = data->head;
+
+        for(i = 0; i < count; i++) {
+            VALUE name = RARRAY_AREF(strings, i * 2);
+            VALUE value = RARRAY_AREF(strings, i * 2 + 1);
 
             tail->handle = (yaml_char_t *)StringValueCStr(name);
             tail->prefix = (yaml_char_t *)StringValueCStr(value);
@@ -255,13 +279,16 @@ static VALUE start_document_try(VALUE d)
         }
     }
 
-    yaml_document_start_event_initialize(
+    if(!yaml_document_start_event_initialize(
             &event,
-            (RARRAY_LEN(version) > 0) ? &version_directive : NULL,
+            version_ptr,
             data->head,
             tail,
             imp ? 1 : 0
-            );
+            )) {
+        rb_raise(rb_eRuntimeError, "failed to initialize document start event");
+    }
+    RB_GC_GUARD(strings);
 
     emit(emitter, &event);
 
@@ -310,7 +337,8 @@ static VALUE end_document(VALUE self, VALUE imp)
     yaml_event_t event;
     TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
-    yaml_document_end_event_initialize(&event, imp ? 1 : 0);
+    if(!yaml_document_end_event_initialize(&event, imp ? 1 : 0))
+        rb_raise(rb_eRuntimeError, "failed to initialize document end event");
 
     emit(emitter, &event);
 
@@ -336,6 +364,7 @@ static VALUE scalar(
     psych_emitter_t * emitter;
     yaml_event_t event;
     rb_encoding *encoding;
+    int scalar_style = NUM2INT(style);
     TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
     Check_Type(value, T_STRING);
@@ -355,16 +384,18 @@ static VALUE scalar(
     }
 
     const char *value_ptr = StringValuePtr(value);
-    yaml_scalar_event_initialize(
+    if(!yaml_scalar_event_initialize(
             &event,
             (yaml_char_t *)(NIL_P(anchor) ? NULL : StringValueCStr(anchor)),
             (yaml_char_t *)(NIL_P(tag) ? NULL : StringValueCStr(tag)),
             (yaml_char_t*)value_ptr,
-            (int)RSTRING_LEN(value),
+            RSTRING_LENINT(value),
             plain ? 1 : 0,
             quoted ? 1 : 0,
-            (yaml_scalar_style_t)NUM2INT(style)
-            );
+            (yaml_scalar_style_t)scalar_style
+            )) {
+        rb_raise(rb_eRuntimeError, "failed to initialize scalar event");
+    }
 
     emit(emitter, &event);
 
@@ -387,6 +418,7 @@ static VALUE start_sequence(
         ) {
     psych_emitter_t * emitter;
     yaml_event_t event;
+    int sequence_style = NUM2INT(style);
 
     rb_encoding * encoding = rb_utf8_encoding();
 
@@ -402,13 +434,15 @@ static VALUE start_sequence(
 
     TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
-    yaml_sequence_start_event_initialize(
+    if(!yaml_sequence_start_event_initialize(
             &event,
             (yaml_char_t *)(NIL_P(anchor) ? NULL : StringValueCStr(anchor)),
             (yaml_char_t *)(NIL_P(tag) ? NULL : StringValueCStr(tag)),
             implicit ? 1 : 0,
-            (yaml_sequence_style_t)NUM2INT(style)
-            );
+            (yaml_sequence_style_t)sequence_style
+            )) {
+        rb_raise(rb_eRuntimeError, "failed to initialize sequence start event");
+    }
 
     emit(emitter, &event);
 
@@ -427,7 +461,8 @@ static VALUE end_sequence(VALUE self)
     yaml_event_t event;
     TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
-    yaml_sequence_end_event_initialize(&event);
+    if(!yaml_sequence_end_event_initialize(&event))
+        rb_raise(rb_eRuntimeError, "failed to initialize sequence end event");
 
     emit(emitter, &event);
 
@@ -451,6 +486,7 @@ static VALUE start_mapping(
     psych_emitter_t * emitter;
     yaml_event_t event;
     rb_encoding *encoding;
+    int mapping_style = NUM2INT(style);
 
     TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
@@ -466,13 +502,15 @@ static VALUE start_mapping(
         tag = rb_str_export_to_enc(tag, encoding);
     }
 
-    yaml_mapping_start_event_initialize(
+    if(!yaml_mapping_start_event_initialize(
             &event,
             (yaml_char_t *)(NIL_P(anchor) ? NULL : StringValueCStr(anchor)),
             (yaml_char_t *)(NIL_P(tag) ? NULL : StringValueCStr(tag)),
             implicit ? 1 : 0,
-            (yaml_mapping_style_t)NUM2INT(style)
-            );
+            (yaml_mapping_style_t)mapping_style
+            )) {
+        rb_raise(rb_eRuntimeError, "failed to initialize mapping start event");
+    }
 
     emit(emitter, &event);
 
@@ -491,7 +529,8 @@ static VALUE end_mapping(VALUE self)
     yaml_event_t event;
     TypedData_Get_Struct(self, psych_emitter_t, &psych_emitter_type, emitter);
 
-    yaml_mapping_end_event_initialize(&event);
+    if(!yaml_mapping_end_event_initialize(&event))
+        rb_raise(rb_eRuntimeError, "failed to initialize mapping end event");
 
     emit(emitter, &event);
 
@@ -515,10 +554,12 @@ static VALUE alias(VALUE self, VALUE anchor)
         anchor = rb_str_export_to_enc(anchor, rb_utf8_encoding());
     }
 
-    yaml_alias_event_initialize(
+    if(!yaml_alias_event_initialize(
             &event,
             (yaml_char_t *)(NIL_P(anchor) ? NULL : StringValueCStr(anchor))
-            );
+            )) {
+        rb_raise(rb_eRuntimeError, "failed to initialize alias event");
+    }
 
     emit(emitter, &event);
 

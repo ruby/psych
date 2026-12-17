@@ -171,6 +171,23 @@ module Psych
       assert_raise(Psych::SyntaxError) { Psych.safe_load("--- `") }
     end
 
+    class Marshalable
+      attr_reader :data
+
+      def marshal_load data
+        @data = data
+      end
+    end
+
+    def test_marshalable_tag_is_refused
+      yaml = "--- !ruby/marshalable:#{Marshalable}\n1: true\n"
+
+      assert_raise(Psych::DisallowedClass) { Psych.safe_load(yaml) }
+      assert_raise(Psych::DisallowedMarshalable) { Psych.safe_load(yaml, permitted_classes: [Marshalable]) }
+      assert_raise(Psych::DisallowedMarshalable) { Psych.load(yaml, permitted_classes: [Marshalable]) }
+      assert_equal [1, true], Psych.unsafe_load(yaml).data
+    end
+
     def test_no_ivars_on_hash
       yaml = "--- !ruby/hash-with-ivars\nelements: {a: 1}\nivars: {\"@x\": 1}\n"
       assert_raise(Psych::DisallowedInstanceVariables) { Psych.safe_load(yaml) }
@@ -199,6 +216,21 @@ module Psych
       assert_raise(TypeError) { Psych.unsafe_load("--- !str\nstr: [a]\n") }
       assert_raise(TypeError) { Psych.unsafe_load("--- !str\nstr: 1\n") }
       assert_equal "1", Psych.unsafe_load("--- !str\nstr: '1'\n")
+    end
+
+    def test_str_without_str_key
+      name = "@psych_test_str_without_str_key"
+      assert_raise(TypeError) { Psych.safe_load("--- !str\n\"#{name}\": 1\n") }
+      assert_not_include Symbol.all_symbols.map(&:to_s), name
+    end
+
+    def test_data_with_ivars_without_members
+      omit "Data requires ruby >= 3.2" if RUBY_VERSION < "3.2"
+      name = "@psych_test_data_with_ivars_without_members"
+      yaml = "--- !ruby/data-with-ivars\nivars: {\"#{name}\": 1}\n"
+      assert_raise(Psych::DisallowedClass) { Psych.safe_load(yaml) }
+      assert_not_include Symbol.all_symbols.map(&:to_s), name
+      assert_equal 1, Psych.unsafe_load(yaml).instance_variable_get(name)
     end
 
     def test_ivars_on_permitted_array
