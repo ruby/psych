@@ -30,6 +30,14 @@ static int writer(void *ctx, unsigned char *buffer, size_t size)
     return (int)NUM2INT(wrote);
 }
 
+static void mark(void * ptr)
+{
+    yaml_emitter_t * emitter = (yaml_emitter_t *)ptr;
+
+    if(emitter->write_handler_data)
+        rb_gc_mark((VALUE)emitter->write_handler_data);
+}
+
 static void dealloc(void * ptr)
 {
     yaml_emitter_t * emitter;
@@ -50,7 +58,7 @@ static size_t memsize(const void *ptr)
 
 static const rb_data_type_t psych_emitter_type = {
     "Psych/emitter",
-    {0, dealloc, 0,},
+    {mark, dealloc, 0,},
     0, 0,
 #ifdef RUBY_TYPED_FREE_IMMEDIATELY
     RUBY_TYPED_FREE_IMMEDIATELY,
@@ -161,6 +169,8 @@ static VALUE start_document_try(VALUE d)
     yaml_tag_directive_t * tail = NULL;
     yaml_event_t event;
     yaml_version_directive_t version_directive;
+    yaml_version_directive_t * version_ptr = NULL;
+    VALUE strings = Qnil;
     TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
 
     Check_Type(version, T_ARRAY);
@@ -171,19 +181,22 @@ static VALUE start_document_try(VALUE d)
 
         version_directive.major = NUM2INT(major);
         version_directive.minor = NUM2INT(minor);
+        version_ptr = &version_directive;
     }
 
     if(RTEST(tags)) {
         rb_len_t i = 0;
         rb_len_t len;
+        rb_len_t count;
         rb_encoding * encoding = rb_utf8_encoding();
 
         Check_Type(tags, T_ARRAY);
 
         len = RARRAY_LEN(tags);
-        data->head = xcalloc((size_t)len, sizeof(yaml_tag_directive_t));
-        tail = data->head;
+        strings = rb_ary_new_capa(len * 2);
 
+        /* Convert every tag before taking any pointer: to_str can run
+         * arbitrary code, and the converted strings must stay reachable. */
         for(i = 0; i < len && i < RARRAY_LEN(tags); i++) {
             VALUE tuple = RARRAY_AREF(tags, i);
             VALUE name;
@@ -199,8 +212,17 @@ static VALUE start_document_try(VALUE d)
             value = RARRAY_AREF(tuple, 1);
             StringValue(name);
             StringValue(value);
-            name = rb_str_export_to_enc(name, encoding);
-            value = rb_str_export_to_enc(value, encoding);
+            rb_ary_push(strings, rb_str_export_to_enc(name, encoding));
+            rb_ary_push(strings, rb_str_export_to_enc(value, encoding));
+        }
+
+        count = RARRAY_LEN(strings) / 2;
+        data->head = xcalloc((size_t)count, sizeof(yaml_tag_directive_t));
+        tail = data->head;
+
+        for(i = 0; i < count; i++) {
+            VALUE name = RARRAY_AREF(strings, i * 2);
+            VALUE value = RARRAY_AREF(strings, i * 2 + 1);
 
             tail->handle = (yaml_char_t *)StringValueCStr(name);
             tail->prefix = (yaml_char_t *)StringValueCStr(value);
@@ -211,13 +233,14 @@ static VALUE start_document_try(VALUE d)
 
     if(!yaml_document_start_event_initialize(
             &event,
-            (RARRAY_LEN(version) > 0) ? &version_directive : NULL,
+            version_ptr,
             data->head,
             tail,
             imp ? 1 : 0
             )) {
         rb_raise(rb_eRuntimeError, "failed to initialize document start event");
     }
+    RB_GC_GUARD(strings);
 
     emit(emitter, &event);
 
@@ -293,6 +316,7 @@ static VALUE scalar(
     yaml_emitter_t * emitter;
     yaml_event_t event;
     rb_encoding *encoding;
+    int scalar_style = NUM2INT(style);
     TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
 
     Check_Type(value, T_STRING);
@@ -320,7 +344,7 @@ static VALUE scalar(
             RSTRING_LENINT(value),
             plain ? 1 : 0,
             quoted ? 1 : 0,
-            (yaml_scalar_style_t)NUM2INT(style)
+            (yaml_scalar_style_t)scalar_style
             )) {
         rb_raise(rb_eRuntimeError, "failed to initialize scalar event");
     }
@@ -346,6 +370,7 @@ static VALUE start_sequence(
         ) {
     yaml_emitter_t * emitter;
     yaml_event_t event;
+    int sequence_style = NUM2INT(style);
 
     rb_encoding * encoding = rb_utf8_encoding();
 
@@ -366,7 +391,7 @@ static VALUE start_sequence(
             (yaml_char_t *)(NIL_P(anchor) ? NULL : StringValueCStr(anchor)),
             (yaml_char_t *)(NIL_P(tag) ? NULL : StringValueCStr(tag)),
             implicit ? 1 : 0,
-            (yaml_sequence_style_t)NUM2INT(style)
+            (yaml_sequence_style_t)sequence_style
             )) {
         rb_raise(rb_eRuntimeError, "failed to initialize sequence start event");
     }
@@ -413,6 +438,7 @@ static VALUE start_mapping(
     yaml_emitter_t * emitter;
     yaml_event_t event;
     rb_encoding *encoding;
+    int mapping_style = NUM2INT(style);
 
     TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
 
@@ -433,7 +459,7 @@ static VALUE start_mapping(
             (yaml_char_t *)(NIL_P(anchor) ? NULL : StringValueCStr(anchor)),
             (yaml_char_t *)(NIL_P(tag) ? NULL : StringValueCStr(tag)),
             implicit ? 1 : 0,
-            (yaml_mapping_style_t)NUM2INT(style)
+            (yaml_mapping_style_t)mapping_style
             )) {
         rb_raise(rb_eRuntimeError, "failed to initialize mapping start event");
     }

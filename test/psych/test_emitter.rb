@@ -155,5 +155,108 @@ module Psych
       @emitter.start_document(version, tags, 0)
       assert(true)
     end
+
+    def test_style_converted_before_strings
+      omit 'libyaml backend only' unless libyaml?
+
+      value = "a" * 4096
+      tag = "!" + "t" * 4096
+      style = Object.new
+      style.define_singleton_method(:to_int) do
+        value.replace("b" * 8192)
+        tag.replace("!#{"u" * 8192}")
+        GC.start
+        1
+      end
+
+      @emitter.start_stream Psych::Nodes::Stream::UTF8
+      @emitter.start_document [], [], true
+      @emitter.start_sequence nil, tag, false, style
+      @emitter.start_mapping nil, tag, false, style
+      @emitter.scalar value, nil, nil, true, false, style
+      @emitter.scalar value, nil, nil, true, false, style
+      @emitter.end_mapping
+      @emitter.end_sequence
+      @emitter.end_document true
+      @emitter.end_stream
+
+      assert_equal 2, @out.string.scan("!#{"u" * 8192}").size
+      assert_equal 2, @out.string.scan("b" * 8192).size
+    end
+
+    def test_version_directive_converted_before_tags
+      version = []
+      handle = Object.new
+      handle.define_singleton_method(:to_str) do
+        version.replace([1, 1])
+        "!a!"
+      end
+
+      @emitter.start_stream Psych::Nodes::Stream::UTF8
+      @emitter.start_document version, [[handle, "tag:a.example,2000:"]], false
+      @emitter.scalar "x", nil, nil, true, false, 1
+      @emitter.end_document true
+      @emitter.end_stream
+
+      assert_not_include @out.string, "%YAML"
+    end
+
+    def test_tag_directive_mutated_by_later_to_str
+      prefix = "tag:" + "a" * 4000
+      handle = Object.new
+      handle.define_singleton_method(:to_str) do
+        prefix.replace("tag:short")
+        Array.new(100) { "tag:other" + "b" * 3990 }
+        "!b!"
+      end
+
+      @emitter.start_stream Psych::Nodes::Stream::UTF8
+      @emitter.start_document [], [["!a!", prefix], [handle, "tag:b.example,2000:"]], false
+      @emitter.scalar "x", nil, nil, true, false, 1
+      @emitter.end_document true
+      @emitter.end_stream
+
+      # Either value of the mutated string is fine; other memory is not.
+      assert_match(/^%TAG !a! tag:(short|a{4000})$/, @out.string)
+    end
+
+    def test_transcoded_tag_directive_survives_gc
+      prefix = "tag:" + "a" * 4000
+      handle = Object.new
+      handle.define_singleton_method(:to_str) do
+        GC.start
+        Array.new(100) { "tag:other" + "b" * 3990 }
+        "!b!"
+      end
+      tags = [
+        ["!a!".encode("UTF-16LE"), prefix.encode("UTF-16LE")],
+        [handle, "tag:b.example,2000:"],
+      ]
+
+      @emitter.start_stream Psych::Nodes::Stream::UTF8
+      @emitter.start_document [], tags, false
+      @emitter.scalar "x", nil, nil, true, false, 1
+      @emitter.end_document true
+      @emitter.end_stream
+
+      assert_include @out.string, "%TAG !a! #{prefix}\n"
+    end
+
+    def test_emitter_survives_compaction
+      omit "compaction is not supported" unless GC.respond_to?(:verify_compaction_references)
+
+      emitters = 1.times.map { Psych::Emitter.new(@out) }
+      expand = RUBY_VERSION >= "3.2" ? :expand_heap : :double_heap
+      GC.verify_compaction_references(expand => true, toward: :empty)
+
+      emitter = emitters.first
+      emitter.start_stream Psych::Nodes::Stream::UTF8
+      emitter.start_document [], [], true
+      emitter.scalar "hello", nil, nil, true, false, Nodes::Scalar::ANY
+      emitter.end_document true
+      emitter.end_stream
+
+      assert_match(/\Ahello\n/, @out.string)
+    end
   end
 end
