@@ -27,47 +27,29 @@
  ***** END LICENSE BLOCK *****/
 package org.jruby.ext.psych;
 
-import org.jcodings.Encoding;
-import org.jcodings.specific.UTF16BEEncoding;
-import org.jcodings.specific.UTF16LEEncoding;
 import org.jcodings.specific.UTF8Encoding;
-import org.jcodings.unicode.UnicodeEncoding;
 import org.jruby.Ruby;
-import org.jruby.RubyArray;
-import org.jruby.RubyBoolean;
 import org.jruby.RubyClass;
 import org.jruby.RubyEncoding;
-import org.jruby.RubyException;
-import org.jruby.RubyFixnum;
-import org.jruby.RubyIO;
-import org.jruby.RubyKernel;
 import org.jruby.RubyModule;
 import org.jruby.RubyNumeric;
 import org.jruby.RubyObject;
 import org.jruby.RubyString;
 import org.jruby.anno.JRubyMethod;
-import org.jruby.javasupport.JavaUtil;
-import org.jruby.runtime.Block;
-import org.jruby.runtime.Helpers;
-import org.jruby.runtime.JavaSites;
 import org.jruby.runtime.ThreadContext;
+import org.jruby.runtime.Visibility;
 import org.jruby.runtime.builtin.IRubyObject;
-import org.jruby.runtime.callsite.CachingCallSite;
-import org.jruby.runtime.callsite.FunctionalCachingCallSite;
 import org.jruby.util.ByteList;
 import org.jruby.util.IOInputStream;
-import org.jruby.util.io.EncodingUtils;
 import org.snakeyaml.engine.v2.api.LoadSettings;
 import org.snakeyaml.engine.v2.api.LoadSettingsBuilder;
 import org.snakeyaml.engine.v2.common.Anchor;
 import org.snakeyaml.engine.v2.common.FlowStyle;
 import org.snakeyaml.engine.v2.common.ScalarStyle;
-import org.snakeyaml.engine.v2.common.SpecVersion;
 import org.snakeyaml.engine.v2.events.AliasEvent;
 import org.snakeyaml.engine.v2.events.DocumentEndEvent;
 import org.snakeyaml.engine.v2.events.DocumentStartEvent;
 import org.snakeyaml.engine.v2.events.Event;
-import org.snakeyaml.engine.v2.events.ImplicitTuple;
 import org.snakeyaml.engine.v2.events.MappingStartEvent;
 import org.snakeyaml.engine.v2.events.ScalarEvent;
 import org.snakeyaml.engine.v2.events.SequenceStartEvent;
@@ -85,37 +67,70 @@ import org.snakeyaml.engine.v2.schema.CoreSchema;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStreamReader;
+import java.io.Reader;
 import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.MalformedInputException;
-import java.util.Arrays;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import static org.jruby.ext.psych.PsychLibrary.YAMLEncoding.*;
-import static org.jruby.runtime.Helpers.arrayOf;
-import static org.jruby.runtime.Helpers.invoke;
 
+/**
+ * The parser is a cursor.  _next_event moves it to the next event, and the
+ * readers answer for the event it is on.  lib/psych/parser.rb drives it and
+ * calls the handler.
+ */
 public class PsychParser extends RubyObject {
 
-    public static final String JRUBY_CALL_SITES = "_jruby_call_sites";
     public static final String ENCODING_ANY = "ANY";
     public static final String ENCODING_UTF8 = "UTF8";
     public static final String ENCODING_UTF16LE = "UTF16LE";
     public static final String ENCODING_UTF16BE = "UTF16BE";
     public static final String CODE_POINT_LIMIT = "code_point_limit";
 
+    private static final int INPUT_UNSUPPORTED = 0;
+    private static final int INPUT_ACCEPTED = 1;
+
+    private static final int EVENT_SYNTAX_ERROR = -1;
+    private static final int EVENT_NONE = 0;
+    private static final int EVENT_STREAM_START = 1;
+    private static final int EVENT_STREAM_END = 2;
+    private static final int EVENT_DOCUMENT_START = 3;
+    private static final int EVENT_DOCUMENT_END = 4;
+    private static final int EVENT_ALIAS = 5;
+    private static final int EVENT_SCALAR = 6;
+    private static final int EVENT_SEQUENCE_START = 7;
+    private static final int EVENT_SEQUENCE_END = 8;
+    private static final int EVENT_MAPPING_START = 9;
+    private static final int EVENT_MAPPING_END = 10;
+
     public static void initPsychParser(Ruby runtime, RubyModule psych) {
         RubyClass psychParser = runtime.defineClassUnder("Parser", runtime.getObject(), PsychParser::new, psych);
 
-        psychParser.setInternalVariable(JRUBY_CALL_SITES, new CallSites());
-
-        runtime.getLoadService().require("psych/syntax_error");
         psychParser.defineConstant(ENCODING_ANY, runtime.newFixnum(YAML_ANY_ENCODING.ordinal()));
         psychParser.defineConstant(ENCODING_UTF8, runtime.newFixnum(YAML_UTF8_ENCODING.ordinal()));
         psychParser.defineConstant(ENCODING_UTF16LE, runtime.newFixnum(YAML_UTF16LE_ENCODING.ordinal()));
         psychParser.defineConstant(ENCODING_UTF16BE, runtime.newFixnum(YAML_UTF16BE_ENCODING.ordinal()));
+
+        psychParser.defineConstant("INPUT_ACCEPTED", runtime.newFixnum(INPUT_ACCEPTED));
+        psychParser.defineConstant("INPUT_UNSUPPORTED", runtime.newFixnum(INPUT_UNSUPPORTED));
+
+        psychParser.defineConstant("EVENT_SYNTAX_ERROR", runtime.newFixnum(EVENT_SYNTAX_ERROR));
+        psychParser.defineConstant("EVENT_STREAM_START", runtime.newFixnum(EVENT_STREAM_START));
+        psychParser.defineConstant("EVENT_STREAM_END", runtime.newFixnum(EVENT_STREAM_END));
+        psychParser.defineConstant("EVENT_DOCUMENT_START", runtime.newFixnum(EVENT_DOCUMENT_START));
+        psychParser.defineConstant("EVENT_DOCUMENT_END", runtime.newFixnum(EVENT_DOCUMENT_END));
+        psychParser.defineConstant("EVENT_ALIAS", runtime.newFixnum(EVENT_ALIAS));
+        psychParser.defineConstant("EVENT_SCALAR", runtime.newFixnum(EVENT_SCALAR));
+        psychParser.defineConstant("EVENT_SEQUENCE_START", runtime.newFixnum(EVENT_SEQUENCE_START));
+        psychParser.defineConstant("EVENT_SEQUENCE_END", runtime.newFixnum(EVENT_SEQUENCE_END));
+        psychParser.defineConstant("EVENT_MAPPING_START", runtime.newFixnum(EVENT_MAPPING_START));
+        psychParser.defineConstant("EVENT_MAPPING_END", runtime.newFixnum(EVENT_MAPPING_END));
 
         psychParser.defineAnnotatedMethods(PsychParser.class);
 
@@ -127,8 +142,6 @@ public class PsychParser extends RubyObject {
     public PsychParser(Ruby runtime, RubyClass klass) {
         super(runtime, klass);
 
-        this.sites = (CallSites) klass.getInternalVariable(JRUBY_CALL_SITES);
-
         // prepare settings builder and apply global defaults
         LoadSettingsBuilder lsb = LoadSettings.builder();
         lsb.setSchema(new CoreSchema());
@@ -136,340 +149,369 @@ public class PsychParser extends RubyObject {
         this.loadSettingsBuilder = lsb;
     }
 
-    private IRubyObject stringOrNilForAnchor(ThreadContext context, Optional<Anchor> value) {
-        if (!value.isPresent()) return context.nil;
+    private static Charset charsetFor(ThreadContext context, IRubyObject encoding) {
+        int enc = RubyNumeric.num2int(encoding);
 
-        return stringFor(context, value.get().getValue());
+        if (enc == YAML_UTF16LE_ENCODING.ordinal()) return StandardCharsets.UTF_16LE;
+        if (enc == YAML_UTF16BE_ENCODING.ordinal()) return StandardCharsets.UTF_16BE;
+        if (enc == YAML_ANY_ENCODING.ordinal() || enc == YAML_UTF8_ENCODING.ordinal()) return StandardCharsets.UTF_8;
+
+        throw context.runtime.newArgumentError("unknown encoding: " + enc);
     }
 
-    private IRubyObject stringOrNilFor(ThreadContext context, Optional<String> value) {
-        if (!value.isPresent()) return context.nil;
-
-        return stringFor(context, value.get());
-    }
-    
-    private IRubyObject stringFor(ThreadContext context, String value) {
-        Ruby runtime = context.runtime;
-
-        boolean isUTF8 = true;
-        Charset charset = RubyEncoding.UTF8;
-
-        Encoding encoding = runtime.getDefaultInternalEncoding();
-        if (encoding == null) {
-            encoding = UTF8Encoding.INSTANCE;
-            charset = RubyEncoding.UTF8;
-        } else {
-            Charset encodingCharset = encoding.getCharset();
-            if (encodingCharset != null) {
-                isUTF8 = encodingCharset == RubyEncoding.UTF8;
-                charset = encodingCharset;
-            }
-        }
-
-        ByteList bytes = new ByteList(
-                isUTF8 ?
-                        RubyEncoding.encodeUTF8(value) :
-                        RubyEncoding.encode(value, charset),
-                encoding);
-        RubyString string = RubyString.newString(runtime, bytes);
-        
-        return string;
-    }
-    
-    private StreamReader readerFor(ThreadContext context, IRubyObject yaml, LoadSettings loadSettings) {
-        if (yaml instanceof RubyString) {
-            return readerForString(context, (RubyString) yaml, loadSettings);
-        }
-
-        // fall back on IOInputStream, using default charset
-        return readerForIO(context, yaml, loadSettings);
+    private void setInput(Reader input) {
+        this.input = input;
+        this.parser = null;
+        this.event = null;
+        this.tagDirectives = null;
+        this.peekFailure = null;
     }
 
-    private static StreamReader readerForIO(ThreadContext context, IRubyObject yaml, LoadSettings loadSettings) {
-        boolean isIO = yaml instanceof RubyIO;
-        if (isIO || yaml.respondsTo("read")) {
-            // default to UTF8 unless RubyIO has UTF16 as encoding
-            Charset charset = RubyEncoding.UTF8;
-
-            if (isIO) {
-                Encoding enc = ((RubyIO) yaml).getReadEncoding();
-
-                // libyaml treats non-utf encodings as utf-8 and hopes for the best.
-                if (enc instanceof UTF16LEEncoding || enc instanceof UTF16BEEncoding) {
-                    charset = enc.getCharset();
-                }
-            }
-
-            CharsetDecoder decoder = charset.newDecoder();
-            decoder.onMalformedInput(CodingErrorAction.REPORT);
-
-            return new StreamReader(loadSettings, new InputStreamReader(new IOInputStream(yaml), decoder));
-        } else {
-            Ruby runtime = context.runtime;
-
-            throw runtime.newTypeError(yaml, runtime.getIO());
-        }
-    }
-
-    private static StreamReader readerForString(ThreadContext context, RubyString string, LoadSettings loadSettings) {
-        ByteList byteList = string.getByteList();
-        Encoding enc = byteList.getEncoding();
-
-        // if not unicode, transcode to UTF8
-        if (!(enc instanceof UnicodeEncoding)) {
-            byteList = EncodingUtils.strConvEnc(context, byteList, enc, UTF8Encoding.INSTANCE);
-            enc = UTF8Encoding.INSTANCE;
-        }
+    @JRubyMethod(name = "_set_string", visibility = Visibility.PRIVATE)
+    public IRubyObject set_string(ThreadContext context, IRubyObject string, IRubyObject encoding) {
+        Charset charset = charsetFor(context, encoding);
 
         // Copy, so a handler that modifies the string does not change the input.
-        ByteArrayInputStream bais = new ByteArrayInputStream(byteList.bytes());
+        byte[] bytes = string.convertToString().getByteList().bytes();
 
-        Charset charset = enc.getCharset();
+        setInput(new InputStreamReader(new ByteArrayInputStream(bytes), charset));
 
-        assert charset != null : "charset for encoding " + enc + " should not be null";
-
-        InputStreamReader isr = new InputStreamReader(bais, charset);
-
-        return new StreamReader(loadSettings, isr);
+        return context.runtime.newFixnum(INPUT_ACCEPTED);
     }
 
-    @JRubyMethod(name = "_native_parse")
-    public IRubyObject parse(ThreadContext context, IRubyObject handler, IRubyObject yaml, IRubyObject path) {
+    @JRubyMethod(name = "_set_io", visibility = Visibility.PRIVATE)
+    public IRubyObject set_io(ThreadContext context, IRubyObject io, IRubyObject encoding) {
+        CharsetDecoder decoder = charsetFor(context, encoding).newDecoder();
+        decoder.onMalformedInput(CodingErrorAction.REPORT);
+
+        setInput(new InputStreamReader(new IOInputStream(io), decoder));
+
+        return context.runtime.newFixnum(INPUT_ACCEPTED);
+    }
+
+    /**
+     * Moves to the next event and returns its type, or EVENT_SYNTAX_ERROR when
+     * there is a syntax error to read with the _error_* readers.
+     */
+    @JRubyMethod(name = "_next_event", visibility = Visibility.PRIVATE)
+    public IRubyObject next_event(ThreadContext context) {
         Ruby runtime = context.runtime;
 
         try {
-            LoadSettings loadSettings = loadSettingsBuilder.build();
-            parser = new ParserImpl(loadSettings, new ScannerImpl(loadSettings, readerFor(context, yaml, loadSettings)));
-
-            JavaSites.CheckedSites pathSites = sites.path;
-            if (path.isNil() && pathSites.respond_to_X.respondsTo(context, yaml, yaml)) {
-                path = pathSites.site.call(context, this, yaml);
+            if (peekFailure != null) {
+                YamlEngineException failure = peekFailure;
+                peekFailure = null;
+                throw failure;
             }
 
-            while (parser.hasNext()) {
-                event = parser.next();
+            if (parser == null) {
+                if (input == null) throw runtime.newRuntimeError("parser has no input");
 
-                Mark start = event.getStartMark().orElseThrow(RuntimeException::new);
-                IRubyObject start_line = runtime.newFixnum(start.getLine());
-                IRubyObject start_column = runtime.newFixnum(start.getColumn());
+                // Nothing is read from the input until the first event is asked for.
+                LoadSettings loadSettings = loadSettingsBuilder.build();
+                parser = new ParserImpl(loadSettings, new ScannerImpl(loadSettings, new StreamReader(loadSettings, input)));
+                input = null;
+            }
 
-                Mark end = event.getEndMark().orElseThrow(RuntimeException::new);
-                IRubyObject end_line = runtime.newFixnum(end.getLine());
-                IRubyObject end_column = runtime.newFixnum(end.getColumn());
+            if (!parser.hasNext()) return runtime.newFixnum(EVENT_NONE);
 
-                sites.event_location.call(context, this, handler, start_line, start_column, end_line, end_column);
+            event = parser.next();
+            tagDirectives = null;
 
-                switch (event.getEventId()) {
-                    case StreamStart:
-                        sites.start_stream.call(context, this, handler, runtime.newFixnum(YAML_ANY_ENCODING.ordinal()));
-                        break;
-                    case DocumentStart:
-                        handleDocumentStart(context, (DocumentStartEvent) event, handler);
-                        break;
-                    case DocumentEnd:
-                        IRubyObject notExplicit = runtime.newBoolean(!((DocumentEndEvent) event).isExplicit());
+            return runtime.newFixnum(eventType(event));
+        } catch (ParserException | ScannerException e) {
+            return syntaxError(context, e);
+        } catch (ReaderException e) {
+            parser = null;
+            errorLine = 0;
+            errorColumn = 0;
+            errorOffset = e.getPosition();
+            errorProblem = e.getName();
+            errorContext = e.toString();
 
-                        sites.end_document.call(context, this, handler, notExplicit);
-                        break;
-                    case Alias:
-                        IRubyObject alias = stringOrNilForAnchor(context, ((AliasEvent) event).getAnchor());
+            return runtime.newFixnum(EVENT_SYNTAX_ERROR);
+        } catch (YamlEngineException e) {
+            Throwable cause = e.getCause();
 
-                        sites.alias.call(context, this, handler, alias);
-                        break;
-                    case Scalar:
-                        handleScalar(context, (ScalarEvent) event, handler);
-                        break;
-                    case SequenceStart:
-                        handleSequenceStart(context, (SequenceStartEvent) event, handler);
-                        break;
-                    case SequenceEnd:
-                        sites.end_sequence.call(context, this, handler);
-                        break;
-                    case MappingStart:
-                        handleMappingStart(context, (MappingStartEvent) event, handler);
-                        break;
-                    case MappingEnd:
-                        sites.end_mapping.call(context, this, handler);
-                        break;
-                    case StreamEnd:
-                        sites.end_stream.call(context, this, handler);
-                        break;
+            // failure due to improperly encoded input
+            if (cause instanceof MalformedInputException) {
+                errorLine = -1;
+                errorColumn = -1;
+                errorOffset = ((MalformedInputException) cause).getInputLength();
+                errorProblem = null;
+                errorContext = null;
+
+                return runtime.newFixnum(EVENT_SYNTAX_ERROR);
+            }
+
+            throw e;
+        }
+    }
+
+    private IRubyObject syntaxError(ThreadContext context, MarkedYamlEngineException e) {
+        Mark mark = e.getProblemMark().get();
+
+        parser = null;
+        errorLine = mark.getLine() + 1;
+        errorColumn = mark.getColumn() + 1;
+        errorOffset = mark.getIndex();
+        errorProblem = e.getProblem();
+        errorContext = e.getContext();
+
+        return context.runtime.newFixnum(EVENT_SYNTAX_ERROR);
+    }
+
+    private static int eventType(Event event) {
+        switch (event.getEventId()) {
+            case StreamStart: return EVENT_STREAM_START;
+            case StreamEnd: return EVENT_STREAM_END;
+            case DocumentStart: return EVENT_DOCUMENT_START;
+            case DocumentEnd: return EVENT_DOCUMENT_END;
+            case Alias: return EVENT_ALIAS;
+            case Scalar: return EVENT_SCALAR;
+            case SequenceStart: return EVENT_SEQUENCE_START;
+            case SequenceEnd: return EVENT_SEQUENCE_END;
+            case MappingStart: return EVENT_MAPPING_START;
+            case MappingEnd: return EVENT_MAPPING_END;
+            default: return EVENT_NONE;
+        }
+    }
+
+    private static IRubyObject string(ThreadContext context, String value) {
+        if (value == null) return context.nil;
+
+        return RubyString.newString(context.runtime, new ByteList(RubyEncoding.encodeUTF8(value), UTF8Encoding.INSTANCE));
+    }
+
+    private static IRubyObject string(ThreadContext context, Optional<String> value) {
+        return string(context, value.orElse(null));
+    }
+
+    private static IRubyObject anchor(ThreadContext context, Optional<Anchor> value) {
+        return string(context, value.map(Anchor::getValue).orElse(null));
+    }
+
+    private Mark startMark() {
+        return event.getStartMark().orElseThrow(RuntimeException::new);
+    }
+
+    private Mark endMark() {
+        return event.getEndMark().orElseThrow(RuntimeException::new);
+    }
+
+    @JRubyMethod(name = "_start_line", visibility = Visibility.PRIVATE)
+    public IRubyObject start_line(ThreadContext context) {
+        return context.runtime.newFixnum(startMark().getLine());
+    }
+
+    @JRubyMethod(name = "_start_column", visibility = Visibility.PRIVATE)
+    public IRubyObject start_column(ThreadContext context) {
+        return context.runtime.newFixnum(startMark().getColumn());
+    }
+
+    @JRubyMethod(name = "_end_line", visibility = Visibility.PRIVATE)
+    public IRubyObject end_line(ThreadContext context) {
+        return context.runtime.newFixnum(endMark().getLine());
+    }
+
+    @JRubyMethod(name = "_end_column", visibility = Visibility.PRIVATE)
+    public IRubyObject end_column(ThreadContext context) {
+        return context.runtime.newFixnum(endMark().getColumn());
+    }
+
+    // The mark is where the next event starts, or the last one when there
+    // are no more.  Looking ahead can run into a syntax error, which is kept
+    // for _next_event to report.
+    private Mark mark() {
+        Event event = null;
+
+        if (parser != null) {
+            event = this.event;
+
+            if (peekFailure == null) {
+                try {
+                    if (parser.hasNext()) event = parser.peekEvent();
+                } catch (YamlEngineException e) {
+                    peekFailure = e;
                 }
             }
-        } catch (ParserException pe) {
-            parser = null;
-            raiseParserException(context, pe, path);
-
-        } catch (ScannerException se) {
-            parser = null;
-            StringBuilder message = new StringBuilder("syntax error");
-            if (se.getProblemMark() != null) {
-                message.append(se.getProblemMark().toString());
-            }
-            raiseParserException(context, se, path);
-
-        } catch (ReaderException re) {
-            parser = null;
-            raiseParserException(context, re, path);
-
-        } catch (YamlEngineException ye) {
-            Throwable cause = ye.getCause();
-
-            if (cause instanceof MalformedInputException) {
-                // failure due to improperly encoded input
-                raiseParserException(context, (MalformedInputException) cause, path);
-            }
-
-            throw ye;
-
-        } catch (Throwable t) {
-            Helpers.throwException(t);
-            return this;
         }
 
-        return this;
+        return event == null ? null : event.getStartMark().orElseThrow(RuntimeException::new);
     }
-    
-    private void handleDocumentStart(ThreadContext context, DocumentStartEvent dse, IRubyObject handler) {
-        Ruby runtime = context.runtime;
 
-        Optional<SpecVersion> specVersion = dse.getSpecVersion();
-        IRubyObject version = specVersion.isPresent() ?
-                RubyArray.newArray(runtime, runtime.newFixnum(specVersion.get().getMajor()), runtime.newFixnum(specVersion.get().getMinor())) :
-                RubyArray.newEmptyArray(runtime);
+    @JRubyMethod(name = "_mark_index", visibility = Visibility.PRIVATE)
+    public IRubyObject mark_index(ThreadContext context) {
+        return context.runtime.newFixnum(0);
+    }
 
-        Map<String, String> tagsMap = dse.getTags();
-        RubyArray tags;
-        int size;
-        if (tagsMap != null  && (size = tagsMap.size()) > 0) {
-            tags = RubyArray.newArray(runtime, size);
-            for (Map.Entry<String, String> tag : tagsMap.entrySet()) {
-                IRubyObject key = stringFor(context, tag.getKey());
-                IRubyObject value = stringFor(context, tag.getValue());
+    @JRubyMethod(name = "_mark_line", visibility = Visibility.PRIVATE)
+    public IRubyObject mark_line(ThreadContext context) {
+        Mark mark = mark();
 
-                tags.append(RubyArray.newArray(runtime, key, value));
-            }
-        } else {
-            tags = RubyArray.newEmptyArray(runtime);
+        return context.runtime.newFixnum(mark == null ? 0 : mark.getLine());
+    }
+
+    @JRubyMethod(name = "_mark_column", visibility = Visibility.PRIVATE)
+    public IRubyObject mark_column(ThreadContext context) {
+        Mark mark = mark();
+
+        return context.runtime.newFixnum(mark == null ? 0 : mark.getColumn());
+    }
+
+    @JRubyMethod(name = "_error_line", visibility = Visibility.PRIVATE)
+    public IRubyObject error_line(ThreadContext context) {
+        return context.runtime.newFixnum(errorLine);
+    }
+
+    @JRubyMethod(name = "_error_column", visibility = Visibility.PRIVATE)
+    public IRubyObject error_column(ThreadContext context) {
+        return context.runtime.newFixnum(errorColumn);
+    }
+
+    @JRubyMethod(name = "_error_offset", visibility = Visibility.PRIVATE)
+    public IRubyObject error_offset(ThreadContext context) {
+        return context.runtime.newFixnum(errorOffset);
+    }
+
+    @JRubyMethod(name = "_error_problem", visibility = Visibility.PRIVATE)
+    public IRubyObject error_problem(ThreadContext context) {
+        return string(context, errorProblem);
+    }
+
+    @JRubyMethod(name = "_error_context", visibility = Visibility.PRIVATE)
+    public IRubyObject error_context(ThreadContext context) {
+        return string(context, errorContext);
+    }
+
+    @JRubyMethod(name = "_stream_encoding", visibility = Visibility.PRIVATE)
+    public IRubyObject stream_encoding(ThreadContext context) {
+        return context.runtime.newFixnum(YAML_ANY_ENCODING.ordinal());
+    }
+
+    @JRubyMethod(name = "_document_has_version", visibility = Visibility.PRIVATE)
+    public IRubyObject document_has_version(ThreadContext context) {
+        return context.runtime.newBoolean(((DocumentStartEvent) event).getSpecVersion().isPresent());
+    }
+
+    @JRubyMethod(name = "_document_version_major", visibility = Visibility.PRIVATE)
+    public IRubyObject document_version_major(ThreadContext context) {
+        return context.runtime.newFixnum(((DocumentStartEvent) event).getSpecVersion().get().getMajor());
+    }
+
+    @JRubyMethod(name = "_document_version_minor", visibility = Visibility.PRIVATE)
+    public IRubyObject document_version_minor(ThreadContext context) {
+        return context.runtime.newFixnum(((DocumentStartEvent) event).getSpecVersion().get().getMinor());
+    }
+
+    private List<Map.Entry<String, String>> tagDirectives() {
+        if (tagDirectives == null) {
+            Map<String, String> tags = ((DocumentStartEvent) event).getTags();
+
+            tagDirectives = tags == null ? new ArrayList<>() : new ArrayList<>(tags.entrySet());
         }
 
-        IRubyObject notExplicit = runtime.newBoolean(!dse.isExplicit());
-
-        sites.start_document.call(context, this, handler, version, tags, notExplicit);
-    }
-    
-    private void handleMappingStart(ThreadContext context, MappingStartEvent mse, IRubyObject handler) {
-        Ruby runtime = context.runtime;
-
-        IRubyObject anchor = stringOrNilForAnchor(context, mse.getAnchor());
-        IRubyObject tag = stringOrNilFor(context, mse.getTag());
-        IRubyObject implicit = runtime.newBoolean(mse.isImplicit());
-        IRubyObject style = runtime.newFixnum(translateFlowStyle(mse.getFlowStyle()));
-
-        sites.start_mapping.call(context, this, handler, anchor, tag, implicit, style);
-    }
-        
-    private void handleScalar(ThreadContext context, ScalarEvent se, IRubyObject handler) {
-        Ruby runtime = context.runtime;
-
-        IRubyObject anchor = stringOrNilForAnchor(context, se.getAnchor());
-        IRubyObject tag = stringOrNilFor(context, se.getTag());
-        ImplicitTuple implicit = se.getImplicit();
-        IRubyObject plain_implicit = runtime.newBoolean(implicit.canOmitTagInPlainScalar());
-        IRubyObject quoted_implicit = runtime.newBoolean(implicit.canOmitTagInNonPlainScalar());
-        IRubyObject style = runtime.newFixnum(translateStyle(se.getScalarStyle()));
-        IRubyObject val = stringFor(context, se.getValue());
-
-        sites.scalar.call(context, this, handler, val, anchor, tag, plain_implicit,
-                quoted_implicit, style);
-    }
-    
-    private void handleSequenceStart(ThreadContext context, SequenceStartEvent sse, IRubyObject handler) {
-        Ruby runtime = context.runtime;
-
-        IRubyObject anchor = stringOrNilForAnchor(context, sse.getAnchor());
-        IRubyObject tag = stringOrNilFor(context, sse.getTag());
-        IRubyObject implicit = runtime.newBoolean(sse.isImplicit());
-        IRubyObject style = runtime.newFixnum(translateFlowStyle(sse.getFlowStyle()));
-
-        sites.start_sequence.call(context, this, handler, anchor, tag, implicit, style);
+        return tagDirectives;
     }
 
-    private static void raiseParserException(ThreadContext context, ReaderException re, IRubyObject rbPath) {
-        Ruby runtime = context.runtime;
-
-        RubyClass se;
-        RubyException exception;
-
-        se = (RubyClass) runtime.getModule("Psych").getConstant("SyntaxError");
-
-        exception = (RubyException) se.newInstance(context,
-                new IRubyObject[] {
-                    rbPath,
-                    RubyFixnum.zero(runtime),
-                    RubyFixnum.zero(runtime),
-                    runtime.newFixnum(re.getPosition()),
-                    (null == re.getName() ? context.nil : runtime.newString(re.getName())),
-                    (null == re.toString() ? context.nil : runtime.newString(re.toString()))
-                },
-                Block.NULL_BLOCK);
-
-        exception.setCause(JavaUtil.convertJavaToUsableRubyObject(runtime, re));
-
-        RubyKernel.raise(context, runtime.getKernel(), new IRubyObject[] { exception }, Block.NULL_BLOCK);
+    @JRubyMethod(name = "_document_tag_directive_count", visibility = Visibility.PRIVATE)
+    public IRubyObject document_tag_directive_count(ThreadContext context) {
+        return context.runtime.newFixnum(tagDirectives().size());
     }
 
-    private static void raiseParserException(ThreadContext context, MarkedYamlEngineException mye, IRubyObject rbPath) {
-        Ruby runtime = context.runtime;
-
-        Mark mark;
-        RubyClass se;
-        RubyException exception;
-
-        se = (RubyClass)runtime.getModule("Psych").getConstant("SyntaxError");
-
-        mark = mye.getProblemMark().get();
-
-        exception = (RubyException) se.newInstance(context,
-                new IRubyObject[] {
-                    rbPath,
-                    runtime.newFixnum(mark.getLine() + 1),
-                    runtime.newFixnum(mark.getColumn() + 1),
-                    runtime.newFixnum(mark.getIndex()),
-                    (null == mye.getProblem() ? context.nil : runtime.newString(mye.getProblem())),
-                    (null == mye.getContext() ? context.nil : runtime.newString(mye.getContext()))
-                },
-                Block.NULL_BLOCK);
-
-        exception.setCause(JavaUtil.convertJavaToUsableRubyObject(runtime, mye));
-
-        RubyKernel.raise(context, runtime.getKernel(), new IRubyObject[] { exception }, Block.NULL_BLOCK);
+    @JRubyMethod(name = "_document_tag_directive_handle", visibility = Visibility.PRIVATE)
+    public IRubyObject document_tag_directive_handle(ThreadContext context, IRubyObject index) {
+        return string(context, tagDirectives().get(RubyNumeric.num2int(index)).getKey());
     }
 
-    private static void raiseParserException(ThreadContext context, MalformedInputException mie, IRubyObject rbPath) {
-        Ruby runtime = context.runtime;
+    @JRubyMethod(name = "_document_tag_directive_prefix", visibility = Visibility.PRIVATE)
+    public IRubyObject document_tag_directive_prefix(ThreadContext context, IRubyObject index) {
+        return string(context, tagDirectives().get(RubyNumeric.num2int(index)).getValue());
+    }
 
-        RubyClass se;
-        RubyException exception;
+    @JRubyMethod(name = "_document_start_implicit", visibility = Visibility.PRIVATE)
+    public IRubyObject document_start_implicit(ThreadContext context) {
+        return context.runtime.newBoolean(!((DocumentStartEvent) event).isExplicit());
+    }
 
-        se = (RubyClass)runtime.getModule("Psych").getConstant("SyntaxError");
+    @JRubyMethod(name = "_document_end_implicit", visibility = Visibility.PRIVATE)
+    public IRubyObject document_end_implicit(ThreadContext context) {
+        return context.runtime.newBoolean(!((DocumentEndEvent) event).isExplicit());
+    }
 
-        mie.getInputLength();
+    @JRubyMethod(name = "_alias_anchor", visibility = Visibility.PRIVATE)
+    public IRubyObject alias_anchor(ThreadContext context) {
+        return anchor(context, ((AliasEvent) event).getAnchor());
+    }
 
-        exception = (RubyException) se.newInstance(context,
-                arrayOf(
-                        rbPath,
-                        RubyFixnum.minus_one(runtime),
-                        RubyFixnum.minus_one(runtime),
-                        runtime.newFixnum(mie.getInputLength()),
-                        context.nil,
-                        context.nil
-                ),
-                Block.NULL_BLOCK);
+    @JRubyMethod(name = "_scalar_value", visibility = Visibility.PRIVATE)
+    public IRubyObject scalar_value(ThreadContext context) {
+        return string(context, ((ScalarEvent) event).getValue());
+    }
 
-        exception.setCause(JavaUtil.convertJavaToUsableRubyObject(runtime, mie));
+    @JRubyMethod(name = "_scalar_anchor", visibility = Visibility.PRIVATE)
+    public IRubyObject scalar_anchor(ThreadContext context) {
+        return anchor(context, ((ScalarEvent) event).getAnchor());
+    }
 
-        RubyKernel.raise(context, runtime.getKernel(), new IRubyObject[] { exception }, Block.NULL_BLOCK);
+    @JRubyMethod(name = "_scalar_tag", visibility = Visibility.PRIVATE)
+    public IRubyObject scalar_tag(ThreadContext context) {
+        return string(context, ((ScalarEvent) event).getTag());
+    }
+
+    @JRubyMethod(name = "_scalar_plain_implicit", visibility = Visibility.PRIVATE)
+    public IRubyObject scalar_plain_implicit(ThreadContext context) {
+        return context.runtime.newBoolean(((ScalarEvent) event).getImplicit().canOmitTagInPlainScalar());
+    }
+
+    @JRubyMethod(name = "_scalar_quoted_implicit", visibility = Visibility.PRIVATE)
+    public IRubyObject scalar_quoted_implicit(ThreadContext context) {
+        return context.runtime.newBoolean(((ScalarEvent) event).getImplicit().canOmitTagInNonPlainScalar());
+    }
+
+    @JRubyMethod(name = "_scalar_style", visibility = Visibility.PRIVATE)
+    public IRubyObject scalar_style(ThreadContext context) {
+        return context.runtime.newFixnum(translateStyle(((ScalarEvent) event).getScalarStyle()));
+    }
+
+    @JRubyMethod(name = "_sequence_anchor", visibility = Visibility.PRIVATE)
+    public IRubyObject sequence_anchor(ThreadContext context) {
+        return anchor(context, ((SequenceStartEvent) event).getAnchor());
+    }
+
+    @JRubyMethod(name = "_sequence_tag", visibility = Visibility.PRIVATE)
+    public IRubyObject sequence_tag(ThreadContext context) {
+        return string(context, ((SequenceStartEvent) event).getTag());
+    }
+
+    @JRubyMethod(name = "_sequence_implicit", visibility = Visibility.PRIVATE)
+    public IRubyObject sequence_implicit(ThreadContext context) {
+        return context.runtime.newBoolean(((SequenceStartEvent) event).isImplicit());
+    }
+
+    @JRubyMethod(name = "_sequence_style", visibility = Visibility.PRIVATE)
+    public IRubyObject sequence_style(ThreadContext context) {
+        return context.runtime.newFixnum(translateFlowStyle(((SequenceStartEvent) event).getFlowStyle()));
+    }
+
+    @JRubyMethod(name = "_mapping_anchor", visibility = Visibility.PRIVATE)
+    public IRubyObject mapping_anchor(ThreadContext context) {
+        return anchor(context, ((MappingStartEvent) event).getAnchor());
+    }
+
+    @JRubyMethod(name = "_mapping_tag", visibility = Visibility.PRIVATE)
+    public IRubyObject mapping_tag(ThreadContext context) {
+        return string(context, ((MappingStartEvent) event).getTag());
+    }
+
+    @JRubyMethod(name = "_mapping_implicit", visibility = Visibility.PRIVATE)
+    public IRubyObject mapping_implicit(ThreadContext context) {
+        return context.runtime.newBoolean(((MappingStartEvent) event).isImplicit());
+    }
+
+    @JRubyMethod(name = "_mapping_style", visibility = Visibility.PRIVATE)
+    public IRubyObject mapping_style(ThreadContext context) {
+        return context.runtime.newFixnum(translateFlowStyle(((MappingStartEvent) event).getFlowStyle()));
     }
 
     private static int translateStyle(ScalarStyle style) {
@@ -492,42 +534,6 @@ public class PsychParser extends RubyObject {
             case FLOW:
             default: return 2;
         }
-    }
-
-    @JRubyMethod
-    public IRubyObject mark(ThreadContext context) {
-        Ruby runtime = context.runtime;
-
-        Event event = null;
-
-        Parser parser = this.parser;
-        if (parser != null) {
-            if (parser.hasNext()) {
-                event = parser.peekEvent();
-            } else {
-                event = this.event;
-            }
-        }
-
-        if (event == null) {
-            return ((RubyClass) runtime.getClassFromPath("Psych::Parser::Mark")).newInstance(
-                    context,
-                    RubyFixnum.zero(runtime),
-                    RubyFixnum.zero(runtime),
-                    RubyFixnum.zero(runtime),
-                    Block.NULL_BLOCK
-            );
-        }
-
-        Mark mark = event.getStartMark().orElseThrow(RuntimeException::new);
-
-        return ((RubyClass) runtime.getClassFromPath("Psych::Parser::Mark")).newInstance(
-                context,
-                RubyFixnum.zero(runtime),
-                runtime.newFixnum(mark.getLine()),
-                runtime.newFixnum(mark.getColumn()),
-                Block.NULL_BLOCK
-        );
     }
 
     @JRubyMethod(name = "code_point_limit=")
@@ -566,24 +572,15 @@ public class PsychParser extends RubyObject {
         return loadSettingsBuilder.build();
     }
 
+    private Reader input;
     private Parser parser;
     private Event event;
+    private List<Map.Entry<String, String>> tagDirectives;
+    private YamlEngineException peekFailure;
+    private int errorLine;
+    private int errorColumn;
+    private int errorOffset;
+    private String errorProblem;
+    private String errorContext;
     private final LoadSettingsBuilder loadSettingsBuilder;
-    private final CallSites sites;
-
-    private static class CallSites {
-        private final JavaSites.CheckedSites path = new JavaSites.CheckedSites("path");
-        private final CachingCallSite event_location = new FunctionalCachingCallSite("event_location");
-        private final CachingCallSite start_stream = new FunctionalCachingCallSite("start_stream");
-        private final CachingCallSite start_document = new FunctionalCachingCallSite("start_document");
-        private final CachingCallSite end_document = new FunctionalCachingCallSite("end_document");
-        private final CachingCallSite alias = new FunctionalCachingCallSite("alias");
-        private final CachingCallSite scalar = new FunctionalCachingCallSite("scalar");
-        private final CachingCallSite start_sequence = new FunctionalCachingCallSite("start_sequence");
-        private final CachingCallSite end_sequence = new FunctionalCachingCallSite("end_sequence");
-        private final CachingCallSite start_mapping = new FunctionalCachingCallSite("start_mapping");
-        private final CachingCallSite end_mapping = new FunctionalCachingCallSite("end_mapping");
-        private final CachingCallSite end_stream = new FunctionalCachingCallSite("end_stream");
-    }
-
 }
