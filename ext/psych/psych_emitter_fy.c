@@ -26,17 +26,12 @@ typedef struct {
     int indent;
     int width;
     int canonical;
+    /* libfyaml calls the output's #write in the middle of an event, so #write
+     * can call back into the same emitter and emit into, or destroy, the
+     * fy_emitter still driving it.  #write is the only place Ruby code runs
+     * inside libfyaml, so keep a flag around it to reject such a call. */
+    int writing;
 } psych_fy_emitter_t;
-
-static int emitter_output(struct fy_emitter *emit, enum fy_emitter_write_type type,
-        const char *str, int len, void *userdata)
-{
-    VALUE self = (VALUE)userdata;
-    VALUE io = rb_attr_get(self, id_io);
-    VALUE s = rb_enc_str_new(str, (rb_len_t)len, rb_utf8_encoding());
-    rb_funcall(io, id_write, 1, s);
-    return len;
-}
 
 static void mark(void *ptr)
 {
@@ -63,6 +58,53 @@ static const rb_data_type_t psych_emitter_type = {
     RUBY_TYPED_FREE_IMMEDIATELY,
 #endif
 };
+
+static void check_writing(psych_fy_emitter_t *e)
+{
+    if (e->writing) {
+        rb_raise(rb_const_get(mPsych, rb_intern("Exception")),
+                "emitter is already emitting, it cannot be reused from the output's write");
+    }
+}
+
+struct output_args {
+    VALUE io;
+    VALUE str;
+};
+
+static VALUE output_body(VALUE ptr)
+{
+    struct output_args *args = (struct output_args *)ptr;
+
+    return rb_funcall(args->io, id_write, 1, args->str);
+}
+
+static VALUE output_ensure(VALUE ptr)
+{
+    psych_fy_emitter_t *e = (psych_fy_emitter_t *)ptr;
+
+    e->writing = 0;
+
+    return Qnil;
+}
+
+static int emitter_output(struct fy_emitter *emit, enum fy_emitter_write_type type,
+        const char *str, int len, void *userdata)
+{
+    VALUE self = (VALUE)userdata;
+    psych_fy_emitter_t *e;
+    struct output_args args;
+
+    TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
+
+    args.io  = rb_attr_get(self, id_io);
+    args.str = rb_enc_str_new(str, (rb_len_t)len, rb_utf8_encoding());
+
+    e->writing = 1;
+    rb_ensure(output_body, (VALUE)&args, output_ensure, (VALUE)e);
+
+    return len;
+}
 
 static VALUE allocate(VALUE klass)
 {
@@ -95,6 +137,7 @@ static unsigned int build_flags(psych_fy_emitter_t *e)
  * call before any event has been emitted. */
 static void rebuild_emitter(VALUE self, psych_fy_emitter_t *e)
 {
+    check_writing(e);
     if (e->emit) {
         fy_emitter_destroy(e->emit);
         e->emit = NULL;
@@ -109,8 +152,19 @@ static void rebuild_emitter(VALUE self, psych_fy_emitter_t *e)
     }
 }
 
-static void do_emit(psych_fy_emitter_t *e, struct fy_event *event)
+/* Takes the fy_emit_event_create() arguments so the event is not created on
+ * an emitter that is still writing. */
+static void do_emit(psych_fy_emitter_t *e, enum fy_event_type type, ...)
 {
+    struct fy_event *event;
+    va_list ap;
+
+    check_writing(e);
+
+    va_start(ap, type);
+    event = fy_emit_event_vcreate(e->emit, type, ap);
+    va_end(ap);
+
     if (!event) {
         rb_raise(rb_eRuntimeError, "libfyaml: could not create event");
     }
@@ -150,7 +204,7 @@ static VALUE start_stream(VALUE self, VALUE encoding)
     TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
     Check_Type(encoding, T_FIXNUM);
 
-    do_emit(e, fy_emit_event_create(e->emit, FYET_STREAM_START));
+    do_emit(e, FYET_STREAM_START);
     return self;
 }
 
@@ -159,7 +213,7 @@ static VALUE end_stream(VALUE self)
     psych_fy_emitter_t *e;
     TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
 
-    do_emit(e, fy_emit_event_create(e->emit, FYET_STREAM_END));
+    do_emit(e, FYET_STREAM_END);
     return self;
 }
 
@@ -181,7 +235,6 @@ static VALUE start_document_try(VALUE d)
     struct fy_version ver;
     const struct fy_version *verp = NULL;
     VALUE guard = Qnil;
-    struct fy_event *event;
 
     TypedData_Get_Struct(data->self, psych_fy_emitter_t, &psych_emitter_type, e);
     Check_Type(version, T_ARRAY);
@@ -232,10 +285,8 @@ static VALUE start_document_try(VALUE d)
         }
     }
 
-    event = fy_emit_event_create(e->emit, FYET_DOCUMENT_START,
+    do_emit(e, FYET_DOCUMENT_START,
             data->imp ? 1 : 0, verp, data->tag_ptrs);
-
-    do_emit(e, event);
     RB_GC_GUARD(guard);
 
     return data->self;
@@ -271,7 +322,7 @@ static VALUE end_document(VALUE self, VALUE imp)
     psych_fy_emitter_t *e;
     TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
 
-    do_emit(e, fy_emit_event_create(e->emit, FYET_DOCUMENT_END, imp ? 1 : 0));
+    do_emit(e, FYET_DOCUMENT_END, imp ? 1 : 0);
     return self;
 }
 
@@ -324,13 +375,11 @@ static VALUE scalar(VALUE self, VALUE value, VALUE anchor, VALUE tag,
      * "!<tag:yaml.org,2002:null>"), so drop it here to match. */
     int emit_tag = !NIL_P(tag) && !RTEST(plain) && !RTEST(quoted);
 
-    struct fy_event *event = fy_emit_event_create(e->emit, FYET_SCALAR,
+    do_emit(e, FYET_SCALAR,
             fyss,
             RSTRING_PTR(value), (size_t)RSTRING_LEN(value),
             NIL_P(anchor) ? NULL : StringValueCStr(anchor),
             emit_tag ? StringValueCStr(tag) : NULL);
-
-    do_emit(e, event);
     RB_GC_GUARD(value);
     RB_GC_GUARD(anchor);
     RB_GC_GUARD(tag);
@@ -353,12 +402,10 @@ static VALUE start_sequence(VALUE self, VALUE anchor, VALUE tag,
      * would print a redundant (often verbose) tag. */
     int emit_tag = !NIL_P(tag) && !RTEST(implicit);
 
-    struct fy_event *event = fy_emit_event_create(e->emit, FYET_SEQUENCE_START,
+    do_emit(e, FYET_SEQUENCE_START,
             psych_to_fyns(node_style),
             NIL_P(anchor) ? NULL : StringValueCStr(anchor),
             emit_tag ? StringValueCStr(tag) : NULL);
-
-    do_emit(e, event);
     RB_GC_GUARD(anchor);
     RB_GC_GUARD(tag);
     return self;
@@ -369,7 +416,7 @@ static VALUE end_sequence(VALUE self)
     psych_fy_emitter_t *e;
     TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
 
-    do_emit(e, fy_emit_event_create(e->emit, FYET_SEQUENCE_END));
+    do_emit(e, FYET_SEQUENCE_END);
     return self;
 }
 
@@ -389,12 +436,10 @@ static VALUE start_mapping(VALUE self, VALUE anchor, VALUE tag,
      * would print a redundant (often verbose) tag. */
     int emit_tag = !NIL_P(tag) && !RTEST(implicit);
 
-    struct fy_event *event = fy_emit_event_create(e->emit, FYET_MAPPING_START,
+    do_emit(e, FYET_MAPPING_START,
             psych_to_fyns(node_style),
             NIL_P(anchor) ? NULL : StringValueCStr(anchor),
             emit_tag ? StringValueCStr(tag) : NULL);
-
-    do_emit(e, event);
     RB_GC_GUARD(anchor);
     RB_GC_GUARD(tag);
     return self;
@@ -405,7 +450,7 @@ static VALUE end_mapping(VALUE self)
     psych_fy_emitter_t *e;
     TypedData_Get_Struct(self, psych_fy_emitter_t, &psych_emitter_type, e);
 
-    do_emit(e, fy_emit_event_create(e->emit, FYET_MAPPING_END));
+    do_emit(e, FYET_MAPPING_END);
     return self;
 }
 
@@ -416,8 +461,8 @@ static VALUE alias(VALUE self, VALUE anchor)
 
     if (!NIL_P(anchor)) { Check_Type(anchor, T_STRING); anchor = rb_str_export_to_enc(anchor, rb_utf8_encoding()); }
 
-    do_emit(e, fy_emit_event_create(e->emit, FYET_ALIAS,
-            NIL_P(anchor) ? NULL : StringValueCStr(anchor)));
+    do_emit(e, FYET_ALIAS,
+            NIL_P(anchor) ? NULL : StringValueCStr(anchor));
     RB_GC_GUARD(anchor);
     return self;
 }
