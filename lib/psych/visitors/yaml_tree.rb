@@ -240,7 +240,9 @@ module Psych
 
       def visit_Time o
         formatted = format_time o
-        register o, @emitter.scalar(formatted, nil, nil, true, false, Nodes::Scalar::ANY)
+        # Only four-digit years can be resolved as implicit YAML timestamps.
+        tag = '!ruby/object:Time' unless o.year.between?(-9999, 9999)
+        register o, @emitter.scalar(formatted, nil, tag, tag.nil?, false, Nodes::Scalar::ANY)
       end
 
       def visit_Rational o
