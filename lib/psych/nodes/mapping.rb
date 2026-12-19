@@ -2,7 +2,7 @@
 module Psych
   module Nodes
     ###
-    # This class represents a {YAML Mapping}[http://yaml.org/spec/1.1/#mapping].
+    # This class represents a {YAML Mapping}[https://yaml.org/spec/1.1/current.html#id932806].
     #
     # A Psych::Nodes::Mapping node may have 0 or more children, but must have
     # an even number of children.  Here are the valid children a
