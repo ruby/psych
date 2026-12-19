@@ -2,7 +2,7 @@
 module Psych
   module Nodes
     ###
-    # This class represents a {YAML Alias}[http://yaml.org/spec/1.1/#alias].
+    # This class represents a {YAML Alias}[https://yaml.org/spec/1.1/#id863390].
     # It points to an +anchor+.
     #
     # A Psych::Nodes::Alias is a terminal node and may have no children.
