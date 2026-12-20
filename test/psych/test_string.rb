@@ -72,6 +72,11 @@ module Psych
       RUBY
     end
 
+    def test_invalid_date_string_round_trips_through_safe_load
+      str = '2016-02-31'
+      assert_equal str, Psych.safe_load(Psych.dump(str))
+    end
+
     def test_datetime_string_with_tab_separator
       str = "2023-12-31\t12:00:00"
       assert_cycle str
