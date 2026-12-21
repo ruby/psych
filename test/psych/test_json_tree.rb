@@ -32,6 +32,23 @@ module Psych
       assert_match(/['"]two['"]/, json)
     end
 
+    def test_nested_object_keys_are_quoted
+      item = Object.new
+      item.instance_variable_set(:@count, 2)
+      json = Psych.to_json(Struct.new(:items).new([item]))
+
+      assert_match(/"items"\s*:\s*\[/, json)
+      assert_match(/"count"\s*:\s*2/, json)
+    end
+
+    def test_scalar_keys_are_strings_but_values_keep_their_types
+      json = Psych.to_json({1 => true, false => nil, nil => 42})
+
+      assert_match(/"1"\s*:\s*true/, json)
+      assert_match(/"false"\s*:\s*null/, json)
+      assert_match(/""\s*:\s*42/, json)
+    end
+
     class Bar
       def encode_with coder
         coder.represent_seq 'omg', %w{ a b c }
