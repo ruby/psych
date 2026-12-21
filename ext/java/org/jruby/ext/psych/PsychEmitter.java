@@ -28,7 +28,6 @@
 package org.jruby.ext.psych;
 
 import org.jcodings.Encoding;
-import org.jcodings.specific.UTF8Encoding;
 import org.jruby.Ruby;
 import org.jruby.RubyArray;
 import org.jruby.RubyBoolean;
@@ -43,7 +42,6 @@ import org.jruby.runtime.builtin.IRubyObject;
 import org.jruby.util.ByteList;
 import org.jruby.util.IOOutputStream;
 import org.jruby.util.TypeConverter;
-import org.jruby.util.io.EncodingUtils;
 import org.snakeyaml.engine.v2.api.DumpSettings;
 import org.snakeyaml.engine.v2.api.DumpSettingsBuilder;
 import org.snakeyaml.engine.v2.api.StreamDataWriter;
@@ -86,33 +84,22 @@ public class PsychEmitter extends RubyObject {
 
     public PsychEmitter(Ruby runtime, RubyClass klass) {
         super(runtime, klass);
-    }
 
-    @JRubyMethod(visibility = PRIVATE)
-    public IRubyObject initialize(ThreadContext context, IRubyObject io) {
         dumpSettingsBuilder.setIndent(2);
+    }
 
+    // These are Psych::Emitter's private methods.  lib/psych/emitter.rb
+    // converts strings to UTF-8 and checks the tag directives it flattens.
+    // Every other type check is here.
+
+    @JRubyMethod(name = "_set_output", visibility = PRIVATE)
+    public IRubyObject set_output(ThreadContext context, IRubyObject io) {
         this.io = io;
 
         return context.nil;
     }
 
-    @JRubyMethod(visibility = PRIVATE)
-    public IRubyObject initialize(ThreadContext context, IRubyObject io, IRubyObject rbOptions) {
-        IRubyObject width     = rbOptions.callMethod(context, "line_width");
-        IRubyObject canonical = rbOptions.callMethod(context, "canonical");
-        IRubyObject level     = rbOptions.callMethod(context, "indentation");
-
-        dumpSettingsBuilder.setCanonical(canonical.isTrue());
-        dumpSettingsBuilder.setIndent((int)level.convertToInteger().getLongValue());
-        line_width_set(context, width);
-
-        this.io = io;
-
-        return context.nil;
-    }
-
-    @JRubyMethod
+    @JRubyMethod(name = "_start_stream", visibility = PRIVATE)
     public IRubyObject start_stream(ThreadContext context, IRubyObject encoding) {
         TypeConverter.checkType(context, encoding, context.runtime.getFixnum());
 
@@ -120,16 +107,17 @@ public class PsychEmitter extends RubyObject {
 
         emit(context, NULL_STREAM_START_EVENT);
 
-        return this;
+        return context.nil;
     }
 
-    @JRubyMethod
+    @JRubyMethod(name = "_end_stream", visibility = PRIVATE)
     public IRubyObject end_stream(ThreadContext context) {
         emit(context, NULL_STREAM_START_EVENT);
-        return this;
+        return context.nil;
     }
 
-    @JRubyMethod
+    // The tags are a flat Array of handles and prefixes.
+    @JRubyMethod(name = "_start_document", visibility = PRIVATE)
     public IRubyObject start_document(ThreadContext context, IRubyObject _version, IRubyObject tags, IRubyObject implicit) {
         Ruby runtime = context.runtime;
 
@@ -155,39 +143,29 @@ public class PsychEmitter extends RubyObject {
 
         Map<String, String> tagsMap = new HashMap<>();
 
-        if (!tags.isNil()) {
-            TypeConverter.checkType(context, tags, arrayClass);
+        TypeConverter.checkType(context, tags, arrayClass);
 
-            RubyArray tagsAry = tags.convertToArray();
-            if (tagsAry.size() > 0) {
-                tagsMap = new HashMap<>(tagsAry.size());
-                for (int i = 0; i < tagsAry.size(); i++) {
-                    RubyArray tagsTuple = tagsAry.eltInternal(i).convertToArray();
-                    if (tagsTuple.size() != 2) {
-                        throw runtime.newRuntimeError("tags tuple must be of length 2");
-                    }
-                    IRubyObject key = tagsTuple.eltInternal(0);
-                    IRubyObject value = tagsTuple.eltInternal(1);
-                    tagsMap.put(
-                            key.asJavaString(),
-                            value.asJavaString());
-                }
-            }
+        RubyArray tagsAry = tags.convertToArray();
+        RubyClass stringClass = runtime.getString();
+        for (int i = 0; i + 1 < tagsAry.size(); i += 2) {
+            tagsMap.put(
+                    exportToUTF8(context, tagsAry.eltInternal(i), stringClass),
+                    exportToUTF8(context, tagsAry.eltInternal(i + 1), stringClass));
         }
 
         DocumentStartEvent event = new DocumentStartEvent(!implicitBool, specVersion, tagsMap, NULL_MARK, NULL_MARK);
         emit(context, event);
-        return this;
+        return context.nil;
     }
 
-    @JRubyMethod
+    @JRubyMethod(name = "_end_document", visibility = PRIVATE)
     public IRubyObject end_document(ThreadContext context, IRubyObject implicit) {
         DocumentEndEvent event = new DocumentEndEvent(!implicit.isTrue(), NULL_MARK, NULL_MARK);
         emit(context, event);
-        return this;
+        return context.nil;
     }
 
-    @JRubyMethod(required = 6)
+    @JRubyMethod(name = "_scalar", required = 6, visibility = PRIVATE)
     public IRubyObject scalar(ThreadContext context, IRubyObject[] args) {
         IRubyObject value = args[0];
         IRubyObject anchor = args[1];
@@ -201,8 +179,6 @@ public class PsychEmitter extends RubyObject {
         TypeConverter.checkType(context, value, stringClass);
 
         RubyString valueStr = (RubyString) value;
-
-        valueStr = EncodingUtils.strConvEnc(context, valueStr, valueStr.getEncoding(), UTF8Encoding.INSTANCE);
 
         String anchorStr = exportToUTF8(context, anchor, stringClass);
         String tagStr = exportToUTF8(context, tag, stringClass);
@@ -218,10 +194,10 @@ public class PsychEmitter extends RubyObject {
 
         emit(context, event);
 
-        return this;
+        return context.nil;
     }
 
-    @JRubyMethod(required = 4)
+    @JRubyMethod(name = "_start_sequence", required = 4, visibility = PRIVATE)
     public IRubyObject start_sequence(ThreadContext context, IRubyObject[] args) {
         IRubyObject anchor = args[0];
         IRubyObject tag = args[1];
@@ -241,17 +217,17 @@ public class PsychEmitter extends RubyObject {
                 NULL_MARK,
                 NULL_MARK);
         emit(context, event);
-        return this;
+        return context.nil;
     }
 
-    @JRubyMethod
+    @JRubyMethod(name = "_end_sequence", visibility = PRIVATE)
     public IRubyObject end_sequence(ThreadContext context) {
         SequenceEndEvent event = new SequenceEndEvent(NULL_MARK, NULL_MARK);
         emit(context, event);
-        return this;
+        return context.nil;
     }
 
-    @JRubyMethod(required = 4)
+    @JRubyMethod(name = "_start_mapping", required = 4, visibility = PRIVATE)
     public IRubyObject start_mapping(ThreadContext context, IRubyObject[] args) {
         IRubyObject anchor = args[0];
         IRubyObject tag = args[1];
@@ -273,17 +249,17 @@ public class PsychEmitter extends RubyObject {
 
         emit(context, event);
 
-        return this;
+        return context.nil;
     }
 
-    @JRubyMethod
+    @JRubyMethod(name = "_end_mapping", visibility = PRIVATE)
     public IRubyObject end_mapping(ThreadContext context) {
         MappingEndEvent event = new MappingEndEvent(NULL_MARK, NULL_MARK);
         emit(context, event);
-        return this;
+        return context.nil;
     }
-    
-    @JRubyMethod
+
+    @JRubyMethod(name = "_alias", visibility = PRIVATE)
     public IRubyObject alias(ThreadContext context, IRubyObject anchor) {
         RubyClass stringClass = context.runtime.getString();
 
@@ -291,44 +267,44 @@ public class PsychEmitter extends RubyObject {
 
         AliasEvent event = new AliasEvent(Optional.of(new Anchor(anchorStr)), NULL_MARK, NULL_MARK);
         emit(context, event);
-        return this;
+        return context.nil;
     }
 
-    @JRubyMethod(name = "canonical=")
+    @JRubyMethod(name = "_set_canonical", visibility = PRIVATE)
     public IRubyObject canonical_set(ThreadContext context, IRubyObject canonical) {
         // TODO: unclear if this affects a running emitter
         dumpSettingsBuilder.setCanonical(canonical.isTrue());
-        return canonical;
+        return context.nil;
     }
 
-    @JRubyMethod
+    @JRubyMethod(name = "_canonical", visibility = PRIVATE)
     public IRubyObject canonical(ThreadContext context) {
         // TODO: unclear if this affects a running emitter
         return RubyBoolean.newBoolean(context, buildDumpSettings().isCanonical());
     }
 
-    @JRubyMethod(name = "indentation=")
+    @JRubyMethod(name = "_set_indentation", visibility = PRIVATE)
     public IRubyObject indentation_set(ThreadContext context, IRubyObject level) {
         // TODO: unclear if this affects a running emitter
         dumpSettingsBuilder.setIndent(level.convertToInteger().getIntValue());
-        return level;
+        return context.nil;
     }
 
-    @JRubyMethod
+    @JRubyMethod(name = "_indentation", visibility = PRIVATE)
     public IRubyObject indentation(ThreadContext context) {
         // TODO: unclear if this affects a running emitter
         return context.runtime.newFixnum(buildDumpSettings().getIndent());
     }
 
-    @JRubyMethod(name = "line_width=")
+    @JRubyMethod(name = "_set_line_width", visibility = PRIVATE)
     public IRubyObject line_width_set(ThreadContext context, IRubyObject width) {
         int newWidth = width.convertToInteger().getIntValue();
         if (newWidth <= 0) newWidth = Integer.MAX_VALUE;
         dumpSettingsBuilder.setWidth(newWidth);
-        return width;
+        return context.nil;
     }
 
-    @JRubyMethod
+    @JRubyMethod(name = "_line_width", visibility = PRIVATE)
     public IRubyObject line_width(ThreadContext context) {
         return context.runtime.newFixnum(buildDumpSettings().getWidth());
     }
