@@ -18,6 +18,11 @@ static ID id_canonical;
 
 static void emit(yaml_emitter_t * emitter, yaml_event_t * event)
 {
+    if(!emitter->write_handler) {
+        yaml_event_delete(event);
+        rb_raise(rb_eTypeError, "uninitialized Psych::Emitter");
+    }
+
     if(!yaml_emitter_emit(emitter, event))
         rb_raise(rb_eRuntimeError, "%s", emitter->problem);
 }
@@ -90,6 +95,9 @@ static VALUE initialize(int argc, VALUE *argv, VALUE self)
     VALUE canonical;
 
     TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
+
+    if(emitter->write_handler)
+        rb_raise(rb_eTypeError, "already initialized Psych::Emitter");
 
     if (rb_scan_args(argc, argv, "11", &io, &options) == 2) {
         line_width = rb_funcall(options, id_line_width, 0);
@@ -501,14 +509,12 @@ static VALUE alias(VALUE self, VALUE anchor)
     yaml_event_t event;
     TypedData_Get_Struct(self, yaml_emitter_t, &psych_emitter_type, emitter);
 
-    if(!NIL_P(anchor)) {
-        Check_Type(anchor, T_STRING);
-        anchor = rb_str_export_to_enc(anchor, rb_utf8_encoding());
-    }
+    Check_Type(anchor, T_STRING);
+    anchor = rb_str_export_to_enc(anchor, rb_utf8_encoding());
 
     if(!yaml_alias_event_initialize(
             &event,
-            (yaml_char_t *)(NIL_P(anchor) ? NULL : StringValueCStr(anchor))
+            (yaml_char_t *)StringValueCStr(anchor)
             )) {
         rb_raise(rb_eRuntimeError, "failed to initialize alias event");
     }
