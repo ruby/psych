@@ -7,6 +7,8 @@ module Psych
           options.key?(opt)
         }
 
+        opts.delete(:line_width) if options[:line_width] == 0
+
         if opts.empty?
           @handler = Psych::Emitter.new io
         else

@@ -25,6 +25,12 @@ class TestPsych < Psych::TestCase
     assert_equal(expected, Psych.dump(data, { :line_width => -1 }))
   end
 
+  def test_zero_line_width_matches_default
+    data = { 'q' => 1, 'text' => (['long string'] * 12).join(' ') }
+    assert_equal Psych.dump(data), Psych.dump(data, line_width: 0)
+    assert_equal Psych.safe_dump(data), Psych.safe_dump(data, line_width: 0)
+  end
+
   def test_line_width_limit
     yml = Psych.dump('123456 7', { :line_width => 5 })
     assert_match(/^\s*7/, yml)
