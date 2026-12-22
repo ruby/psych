@@ -314,7 +314,7 @@ module Psych
           style = Nodes::Scalar::FOLDED
         elsif o.match?(/^[^[:word:]][^"]*$/)
           style = Nodes::Scalar::DOUBLE_QUOTED
-        elsif not String === @ss.tokenize(o) or /\A0[0-7]*[89]/.match?(o)
+        elsif ScalarScanner::DATE.match?(o) or not String === @ss.tokenize(o) or /\A0[0-7]*[89]/.match?(o)
           style = Nodes::Scalar::SINGLE_QUOTED
         end
 
