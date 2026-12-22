@@ -47,6 +47,17 @@ module Psych
       assert_raise(Psych::DepthError) { Psych.safe_load(yaml, max_depth: 2) }
     end
 
+    def test_parser_can_be_reused_after_an_error
+      parser = Psych::Parser.new(TreeBuilder.new(max_depth: 2))
+      assert_raise(Psych::SyntaxError) { parser.parse("[a") }
+      parser.parse("[[a]]")
+      assert_equal [[["a"]]], parser.handler.root.to_ruby
+
+      assert_raise(Psych::DepthError) { parser.parse("[[[a]]]") }
+      parser.parse("[[a]]")
+      assert_equal [[["a"]]], parser.handler.root.to_ruby
+    end
+
     def test_loading_methods
       %i[load safe_load unsafe_load parse parse_stream load_stream safe_load_stream].each do |name|
         assert_nothing_raised(name.to_s) { Psych.public_send(name, "[[a]]", max_depth: 2) }

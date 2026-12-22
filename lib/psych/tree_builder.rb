@@ -84,6 +84,7 @@ module Psych
     end
 
     def start_stream encoding
+      @stack.clear # an aborted parse leaves its nodes behind
       @root = Nodes::Stream.new(encoding)
       set_start_location(@root)
       push @root
