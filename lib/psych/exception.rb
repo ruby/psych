@@ -26,6 +26,12 @@ module Psych
     end
   end
 
+  class DepthError < Exception
+    def initialize max_depth
+      super "Collections are nested more deeply than the limit of #{max_depth}"
+    end
+  end
+
   class DisallowedClass < Exception
     def initialize action, klass_name
       super "Tried to #{action} unspecified class: #{klass_name}"

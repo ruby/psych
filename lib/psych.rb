@@ -298,8 +298,8 @@ module Psych
   # YAML documents that are supplied via user input.  Instead, please use the
   # load method or the safe_load method.
   #
-  def self.unsafe_load yaml, filename: nil, fallback: false, symbolize_names: false, freeze: false, strict_integer: false, parse_symbols: true
-    result = parse(yaml, filename: filename)
+  def self.unsafe_load yaml, filename: nil, fallback: false, symbolize_names: false, freeze: false, strict_integer: false, parse_symbols: true, max_depth: nil
+    result = parse(yaml, filename: filename, max_depth: max_depth)
     return fallback unless result
     result.to_ruby(symbolize_names: symbolize_names, freeze: freeze, strict_integer: strict_integer, parse_symbols: parse_symbols)
   end
@@ -364,8 +364,17 @@ module Psych
   #   Psych.safe_load("---\n foo: bar")                         # => {"foo"=>"bar"}
   #   Psych.safe_load("---\n foo: bar", symbolize_names: true)  # => {:foo=>"bar"}
   #
-  def self.safe_load yaml, permitted_classes: [], permitted_symbols: [], aliases: false, filename: nil, fallback: nil, symbolize_names: false, freeze: false, strict_integer: false, parse_symbols: true
-    result = parse(yaml, filename: filename)
+  # +max_depth+ limits how deeply sequences and mappings can be nested.  A
+  # Psych::DepthError exception is raised as soon as the parser reaches
+  # a collection beyond the limit.  The default is +nil+, which means no limit.
+  # Set it when loading untrusted YAML, because a deeply nested document can
+  # otherwise raise a SystemStackError.
+  #
+  #   Psych.safe_load("[[a]]", max_depth: 2)    # => [["a"]]
+  #   Psych.safe_load("[[[a]]]", max_depth: 2)  # => raises an exception
+  #
+  def self.safe_load yaml, permitted_classes: [], permitted_symbols: [], aliases: false, filename: nil, fallback: nil, symbolize_names: false, freeze: false, strict_integer: false, parse_symbols: true, max_depth: nil
+    result = parse(yaml, filename: filename, max_depth: max_depth)
     return fallback unless result
 
     class_loader = ClassLoader::Restricted.new(permitted_classes.map(&:to_s),
@@ -410,7 +419,7 @@ module Psych
   # Raises a TypeError when `yaml` parameter is NilClass.  This method is
   # similar to `safe_load` except that `Symbol` objects are allowed by default.
   #
-  def self.load yaml, permitted_classes: [Symbol], permitted_symbols: [], aliases: false, filename: nil, fallback: nil, symbolize_names: false, freeze: false, strict_integer: false, parse_symbols: true
+  def self.load yaml, permitted_classes: [Symbol], permitted_symbols: [], aliases: false, filename: nil, fallback: nil, symbolize_names: false, freeze: false, strict_integer: false, parse_symbols: true, max_depth: nil
     safe_load yaml, permitted_classes: permitted_classes,
                     permitted_symbols: permitted_symbols,
                     aliases: aliases,
@@ -419,7 +428,8 @@ module Psych
                     symbolize_names: symbolize_names,
                     freeze: freeze,
                     strict_integer: strict_integer,
-                    parse_symbols: parse_symbols
+                    parse_symbols: parse_symbols,
+                    max_depth: max_depth
   end
 
   ###
@@ -440,9 +450,12 @@ module Psych
   #     ex.message # => "(file.txt): found character that cannot start any token"
   #   end
   #
+  # Raises a Psych::DepthError when collections are nested more deeply
+  # than +max_depth+.  See safe_load.
+  #
   # See Psych::Nodes for more information about YAML AST.
-  def self.parse yaml, filename: nil
-    parse_stream(yaml, filename: filename) do |node|
+  def self.parse yaml, filename: nil, max_depth: nil
+    parse_stream(yaml, filename: filename, max_depth: max_depth) do |node|
       return node
     end
 
@@ -453,9 +466,9 @@ module Psych
   # Parse a file at +filename+. Returns the Psych::Nodes::Document.
   #
   # Raises a Psych::SyntaxError when a YAML syntax error is detected.
-  def self.parse_file filename, fallback: false
+  def self.parse_file filename, fallback: false, max_depth: nil
     result = File.open filename, 'r:bom|utf-8' do |f|
-      parse f, filename: filename
+      parse f, filename: filename, max_depth: max_depth
     end
     result || fallback
   end
@@ -495,12 +508,12 @@ module Psych
   # Raises a TypeError when NilClass is passed.
   #
   # See Psych::Nodes for more information about YAML AST.
-  def self.parse_stream yaml, filename: nil, &block
+  def self.parse_stream yaml, filename: nil, max_depth: nil, &block
     if block_given?
-      parser = Psych::Parser.new(Handlers::DocumentStream.new(&block))
+      parser = Psych::Parser.new(Handlers::DocumentStream.new(max_depth: max_depth, &block))
       parser.parse yaml, filename
     else
-      parser = self.parser
+      parser = Psych::Parser.new(TreeBuilder.new(max_depth: max_depth))
       parser.parse yaml, filename
       parser.handler.root
     end
@@ -685,13 +698,13 @@ module Psych
   #   end
   #   list # => ['foo', 'bar']
   #
-  def self.load_stream yaml, filename: nil, fallback: [], **kwargs
+  def self.load_stream yaml, filename: nil, fallback: [], max_depth: nil, **kwargs
     result = if block_given?
-               parse_stream(yaml, filename: filename) do |node|
+               parse_stream(yaml, filename: filename, max_depth: max_depth) do |node|
                  yield node.to_ruby(**kwargs)
                end
              else
-               parse_stream(yaml, filename: filename).children.map { |node| node.to_ruby(**kwargs) }
+               parse_stream(yaml, filename: filename, max_depth: max_depth).children.map { |node| node.to_ruby(**kwargs) }
              end
 
     return fallback if result.is_a?(Array) && result.empty?
@@ -712,8 +725,8 @@ module Psych
   #   end
   #   list # => ['foo', 'bar']
   #
-  def self.safe_load_stream yaml, filename: nil, permitted_classes: [], aliases: false
-    documents = parse_stream(yaml, filename: filename).children.map do |child|
+  def self.safe_load_stream yaml, filename: nil, permitted_classes: [], aliases: false, max_depth: nil
+    documents = parse_stream(yaml, filename: filename, max_depth: max_depth).children.map do |child|
       stream = Psych::Nodes::Stream.new
       stream.children << child
       safe_load(stream.to_yaml, permitted_classes: permitted_classes, aliases: aliases)
