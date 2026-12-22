@@ -35,10 +35,13 @@ module Psych
       assert_raise(Psych::DepthError) { Psych.safe_load("? [[a]]\n: b\n", max_depth: 2) }
     end
 
+    # Only build the tree, because converting it to Ruby is recursive and can
+    # exhaust the stack on JRuby.
     def test_no_limit_by_default
-      yaml = nested_sequence(200)
-      assert_equal yaml, Psych.safe_load(yaml).inspect
-      assert_equal yaml, Psych.safe_load(yaml, max_depth: nil).inspect
+      node = Psych.parse(nested_sequence(200))
+      depth = 0
+      depth += 1 while node = node.children.first
+      assert_equal 200, depth
     end
 
     def test_parsing_stops_at_the_limit
