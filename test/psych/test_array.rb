@@ -31,6 +31,16 @@ module Psych
       assert_equal 1, y.val
     end
 
+    def test_tag_without_class_name
+      ["!seq:", "!ruby/array:"].each do |tag|
+        list = Psych.safe_load("--- #{tag} [1, 2]\n")
+        assert_equal [1, 2], list
+        assert_instance_of Array, list
+      end
+
+      assert_equal [1], Psych.safe_load("--- !ruby/array:\ninternal: [1]\nivars: {}\n")
+    end
+
     def test_subclass
       yaml = Psych.dump X.new
       assert_match X.name, yaml

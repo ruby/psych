@@ -167,7 +167,7 @@ module Psych
           }
           map
         when /^!(?:seq|ruby\/array):(.*)$/
-          klass = resolve_subclass($1, Array)
+          klass = resolve_subclass($1, Array) || ::Array
           list  = register(o, klass.allocate)
           o.children.each { |c| list.push accept c }
           list
@@ -287,7 +287,7 @@ module Psych
           raise TypeError, "Invalid tag: missing str" if string.nil? && !members.empty?
           init_with(string, members.map { |k,v| [k.to_s.sub(/^@/, ''),v] }, o)
         when /^!ruby\/array:(.*)$/
-          klass = resolve_subclass($1, Array)
+          klass = resolve_subclass($1, Array) || ::Array
           list  = register(o, klass.allocate)
 
           members = Hash[o.children.map { |c| accept c }.each_slice(2).to_a]
@@ -323,7 +323,8 @@ module Psych
           set
 
         when /^!ruby\/hash-with-ivars(?::(.*))?$/
-          hash = $1 ? resolve_subclass($1, Hash).allocate : {}
+          klass = resolve_subclass($1, Hash) || ::Hash
+          hash = klass.allocate
           register o, hash
           o.children.each_slice(2) do |key, value|
             case key.value
@@ -339,7 +340,8 @@ module Psych
           hash
 
         when /^!map:(.*)$/, /^!ruby\/hash:(.*)$/
-          revive_hash register(o, resolve_subclass($1, Hash).allocate), o
+          klass = resolve_subclass($1, Hash) || ::Hash
+          revive_hash register(o, klass.allocate), o
 
         when '!omap', 'tag:yaml.org,2002:omap'
           map = register(o, class_loader.psych_omap.new)
