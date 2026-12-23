@@ -18,6 +18,8 @@ module Psych
     # Returns the root node for the built tree
     attr_reader :root
 
+    attr_writer :filename # :nodoc:
+
     # Create a new TreeBuilder instance
     def initialize
       @stack = []
@@ -102,6 +104,7 @@ module Psych
 
     def alias anchor
       a = Nodes::Alias.new(anchor)
+      a.filename = @filename if @filename
       set_location(a)
       @last.children << a
       a

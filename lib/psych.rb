@@ -496,14 +496,10 @@ module Psych
   #
   # See Psych::Nodes for more information about YAML AST.
   def self.parse_stream yaml, filename: nil, &block
-    if block_given?
-      parser = Psych::Parser.new(Handlers::DocumentStream.new(&block))
-      parser.parse yaml, filename
-    else
-      parser = self.parser
-      parser.parse yaml, filename
-      parser.handler.root
-    end
+    parser = block ? Psych::Parser.new(Handlers::DocumentStream.new(&block)) : self.parser
+    parser.handler.filename = filename if TreeBuilder === parser.handler
+    result = parser.parse yaml, filename
+    block ? result : parser.handler.root
   end
 
   ###
@@ -716,7 +712,7 @@ module Psych
     documents = parse_stream(yaml, filename: filename).children.map do |child|
       stream = Psych::Nodes::Stream.new
       stream.children << child
-      safe_load(stream.to_yaml, permitted_classes: permitted_classes, aliases: aliases)
+      safe_load(stream.to_yaml, filename: filename, permitted_classes: permitted_classes, aliases: aliases)
     end
 
     if block_given?

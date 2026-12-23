@@ -10,6 +10,9 @@ module Psych
       # The anchor this alias links to
       attr_accessor :anchor
 
+      # The source filename, when supplied during parsing
+      attr_accessor :filename
+
       # Create a new Alias that points to an +anchor+
       def initialize anchor
         @anchor = anchor
