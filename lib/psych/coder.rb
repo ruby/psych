@@ -7,7 +7,31 @@ module Psych
   # objects like Sequence and Scalar may be emitted if +seq=+ or +scalar=+ are
   # called, respectively.
   class Coder
-    attr_accessor :tag, :style, :implicit, :object
+    attr_accessor :tag, :implicit, :object
+
+    # The requested YAML node style, such as Psych::Nodes::Scalar::LITERAL
+    # for a scalar. The emitter may choose a different style based on the
+    # scalar's contents and its context. For example, libyaml may emit a
+    # scalar containing tabs as a double-quoted string with escaped tabs
+    # instead of a literal block, even when LITERAL is requested.
+    #
+    #   class FileContent
+    #     def initialize(text)
+    #       @text = text
+    #     end
+    #
+    #     def encode_with(coder)
+    #       coder.represent_scalar("!file_content", @text)
+    #       coder.style = Psych::Nodes::Scalar::LITERAL
+    #     end
+    #   end
+    #
+    #   text = "first\n\tsecond\n"
+    #   yaml = Psych.dump(FileContent.new(text))
+    #   Psych.parse(yaml).root.value == text  # => true
+    #
+    # The choice of scalar style does not require changing the original text.
+    attr_accessor :style
     attr_reader   :type, :seq
 
     def initialize tag
