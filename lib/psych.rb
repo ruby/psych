@@ -671,9 +671,11 @@ module Psych
   end
 
   ###
-  # Load multiple documents given in +yaml+.  Returns the parsed documents
-  # as a list.  If a block is given, each document will be converted to Ruby
-  # and passed to the block during parsing
+  # Load multiple documents given in +yaml+. Without a block, this method
+  # parses the entire stream and returns the documents as an Array (or +fallback+
+  # for an empty stream). To process documents without collecting them all in an
+  # Array, pass a block instead.
+  # Each document is converted to Ruby and yielded to the block during parsing.
   #
   # Example:
   #
@@ -684,6 +686,17 @@ module Psych
   #     list << ruby
   #   end
   #   list # => ['foo', 'bar']
+  #
+  # To obtain an Enumerator for a stream, use +enum_for+ rather than iterating
+  # over the Array returned by calling +load_stream+ without a block. Consume
+  # the Enumerator while the input IO remains open:
+  #
+  #   File.open("trusted.yml") do |io|
+  #     Psych.enum_for(:load_stream, io).take(2)
+  #   end
+  #
+  # Use this method only with trusted YAML. For untrusted input, see
+  # Psych.safe_load_stream.
   #
   def self.load_stream yaml, filename: nil, fallback: [], **kwargs
     result = if block_given?
