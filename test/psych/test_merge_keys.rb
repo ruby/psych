@@ -247,5 +247,46 @@ bar:
       assert_equal 5000, list.size
       assert_equal 11, list.last.size
     end
+
+    def test_self_merge_with_self_referential_key
+      result = Psych.safe_load("&a0\n? [*a0]\n: 1\n<<: *a0\n", aliases: true)
+      assert_equal 1, result.size
+      assert_instance_of Array, result.keys.first
+      assert_same result, result.keys.first.first
+      assert_equal [1], result.values
+
+      direct = Psych.safe_load("&a0\n? *a0\n: 1\n<<: *a0\n", aliases: true)
+      assert_equal 1, direct.size
+      assert_same direct, direct.keys.first
+      assert_equal [1], direct.values
+
+      with_neighbors = Psych.safe_load("&a0\na: 1\n? [*a0]\n: 2\n<<: *a0\nb: 3\n", aliases: true)
+      assert_equal 3, with_neighbors.size
+      assert_equal 1, with_neighbors["a"]
+      assert_equal 3, with_neighbors["b"]
+      assert_same with_neighbors, with_neighbors.keys[1].first
+      assert_equal [1, 2, 3], with_neighbors.values
+    end
+
+    def test_self_merge_via_to_hash_with_self_referential_key
+      yaml = <<~YAML
+        &a0
+        ? [*a0]
+        : 1
+        wrapper: &w !ruby/object:#{HashLike}
+          hash: *a0
+        <<: *w
+      YAML
+      result = Psych.safe_load(yaml, aliases: true, permitted_classes: [HashLike])
+      assert_equal 2, result.size
+      assert_same result, result.keys.first.first
+      assert_instance_of HashLike, result["wrapper"]
+    end
+
+    def test_self_merge_still_respects_merge_limit
+      big = (0...1000).map { |i| "k#{i}: #{i}" }.join(", ")
+      yaml = "&big {#{big}, " + "<<: *big, " * 2000 + "}\n"
+      assert_raise(Psych::MergeLimitExceeded) { Psych.safe_load(yaml, aliases: true) }
+    end
   end
 end
