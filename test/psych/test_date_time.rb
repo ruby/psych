@@ -8,6 +8,39 @@ module Psych
       assert_cycle time
     end
 
+    def test_extended_year_time
+      [10000, -10000].each do |year|
+        time = Time.new(year, 1, 5, 12, 30, Rational(17, 2), "+05:30")
+        yaml = Psych.dump(time)
+        loaded = Psych.safe_load(yaml, permitted_classes: [Time])
+        assert_instance_of Time, loaded
+        assert_equal time, loaded
+        assert_equal time.utc_offset, loaded.utc_offset
+        assert_raise(Psych::DisallowedClass) { Psych.safe_load(yaml) }
+      end
+    end
+
+    def test_extended_year_datetime
+      [22018, -10000].each do |year|
+        dt = DateTime.new(year, 1, 5, 12, 30, Rational(17, 2), "-05:30")
+        loaded = Psych.safe_load(Psych.dump(dt), permitted_classes: [DateTime, Time])
+        assert_instance_of DateTime, loaded
+        assert_equal dt, loaded
+        assert_equal dt.offset, loaded.offset
+      end
+    end
+
+    def test_last_four_digit_year_still_uses_implicit_timestamp
+      time = Time.utc(9999, 12, 31)
+      assert_nil Psych.parse(Psych.dump(time)).root.tag
+      assert_equal time, Psych.safe_load(Psych.dump(time), permitted_classes: [Time])
+    end
+
+    def test_extended_year_plain_scalar
+      value = "10000-01-05 12:30:08.5 Z"
+      assert_equal value, Psych.safe_load("--- #{value}\n")
+    end
+
     def test_usec
       time = Time.utc(2017, 4, 13, 12, 0, 0, 5)
       assert_cycle time
