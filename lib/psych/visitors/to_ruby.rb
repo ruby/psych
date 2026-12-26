@@ -456,6 +456,7 @@ module Psych
         if @merged_count > MERGE_LIMIT
           raise MergeLimitExceeded
         end
+        return hash if hash.equal?(other)
         hash.merge! other
       end
 
