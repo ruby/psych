@@ -168,6 +168,18 @@ module Psych
       assert_same loaded, loaded.fetch("recursive_reference")
     end
 
+    def test_tag_without_class_name
+      ["!map:", "!ruby/hash:"].each do |tag|
+        hash = Psych.safe_load("--- #{tag} {a: 1}\n")
+        assert_equal({ "a" => 1 }, hash)
+        assert_instance_of Hash, hash
+      end
+
+      hash = Psych.safe_load("--- !ruby/hash-with-ivars:\nelements: {a: 1}\n")
+      assert_equal({ "a" => 1 }, hash)
+      assert_instance_of Hash, hash
+    end
+
     def test_recursive_hash_uses_alias
       h = { }
       h["recursive_reference"] = h
