@@ -4,8 +4,8 @@ require_relative '../tree_builder'
 module Psych
   module Handlers
     class DocumentStream < Psych::TreeBuilder # :nodoc:
-      def initialize &block
-        super
+      def initialize max_depth: nil, &block
+        super(max_depth: max_depth)
         @block = block
       end
 

@@ -19,7 +19,8 @@ module Psych
     attr_reader :root
 
     # Create a new TreeBuilder instance
-    def initialize
+    def initialize max_depth: nil
+      @max_depth = max_depth
       @stack = []
       @last  = nil
       @root  = nil
@@ -43,6 +44,7 @@ module Psych
     }.each do |node|
       class_eval <<~RUBY, __FILE__, __LINE__ + 1
         def start_#{node.downcase}(anchor, tag, implicit, style)
+          check_depth if @max_depth
           n = Nodes::#{node}.new(anchor, tag, implicit, style)
           set_start_location(n)
           @last.children << n
@@ -82,6 +84,7 @@ module Psych
     end
 
     def start_stream encoding
+      @stack.clear # an aborted parse leaves its nodes behind
       @root = Nodes::Stream.new(encoding)
       set_start_location(@root)
       push @root
@@ -108,6 +111,11 @@ module Psych
     end
 
     private
+    # The stack also holds the stream and the document.
+    def check_depth
+      raise DepthError.new(@max_depth) if @stack.size - 2 >= @max_depth
+    end
+
     def push value
       @stack.push value
       @last = value
