@@ -57,6 +57,7 @@ module Psych
         @ss         = ss
         @options    = options
         @line_width = options[:line_width]
+        @line_width = nil if @line_width == 0 # Use the emitter's default width.
         if @line_width && @line_width < 0
           if @line_width == -1
             # Treat -1 as unlimited line-width, same as libyaml does.
