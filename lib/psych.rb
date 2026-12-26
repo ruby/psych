@@ -517,6 +517,11 @@ module Psych
   # to control the output format.  If an IO object is passed in, the YAML will
   # be dumped to that IO object.
   #
+  # Repeated references to the same array or hash may be preserved using YAML
+  # anchors and aliases, even if the object graph is not recursive. Psych.load
+  # and Psych.safe_load reject aliases by default. Use Psych.safe_dump to reject
+  # objects that would require aliases at dump time.
+  #
   # Currently supported options are:
   #
   # [<tt>:indentation</tt>]   Number of space characters used to indent.
@@ -597,6 +602,19 @@ module Psych
   #
   # A Psych::DisallowedClass exception will be raised if the object contains a
   # class that isn't in the +permitted_classes+ list.
+  #
+  # By default, a Psych::BadAlias exception is raised if dumping an object would
+  # require an alias, rather than duplicating the shared object. To permit
+  # aliases, pass <tt>aliases: true</tt>. For example:
+  #
+  #   items = [1, 2]
+  #   data = {'a' => items, 'b' => items}
+  #   Psych.safe_dump(data) # => raises Psych::BadAlias
+  #   yaml = Psych.safe_dump(data, aliases: true)
+  #
+  #   # Enable aliases only for trusted YAML whose aliases you expect.
+  #   result = Psych.safe_load(yaml, aliases: true)
+  #   result['a'].equal?(result['b']) # => true
   #
   # Currently supported options are:
   #
