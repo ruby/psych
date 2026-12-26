@@ -15,8 +15,9 @@ module Psych
 
   # Subclasses `BadAlias` for backwards compatibility
   class AnchorNotDefined < BadAlias
-    def initialize anchor_name
-      super "An alias referenced an unknown anchor: #{anchor_name}"
+    def initialize anchor_name, filename = nil
+      message = "An alias referenced an unknown anchor: #{anchor_name}"
+      super(filename ? "(#{filename}): #{message}" : message)
     end
   end
 

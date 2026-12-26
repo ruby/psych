@@ -378,7 +378,7 @@ module Psych
       end
 
       def visit_Psych_Nodes_Alias o
-        @st.fetch(o.anchor) { raise AnchorNotDefined, o.anchor }
+        @st.fetch(o.anchor) { raise AnchorNotDefined.new(o.anchor, o.filename) }
       end
 
       private

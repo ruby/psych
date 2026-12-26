@@ -313,6 +313,42 @@ class TestPsych < Psych::TestCase
     }
   end
 
+  def test_unknown_anchor_includes_filename
+    Tempfile.create(['aliases', '.yml']) do |file|
+      file.write("foo: *missing\n")
+      file.close
+      [[:load_file, {aliases: true}], [:unsafe_load_file, {}]].each do |loader, options|
+        error = assert_raise(Psych::AnchorNotDefined) { Psych.public_send(loader, file.path, **options) }
+        assert_equal "(#{file.path}): An alias referenced an unknown anchor: missing", error.message
+      end
+    end
+
+    error = assert_raise(Psych::AnchorNotDefined) { Psych.load('foo: *missing', aliases: true) }
+    assert_equal 'An alias referenced an unknown anchor: missing', error.message
+    doc = Psych.parse('foo: *missing', filename: 'named.yml')
+    error = assert_raise(Psych::AnchorNotDefined) { doc.to_ruby }
+    assert_equal '(named.yml): An alias referenced an unknown anchor: missing', error.message
+  end
+
+  def test_unknown_anchor_in_named_stream
+    yaml = "--- first\n--- *missing"
+    expected = '(stream.yml): An alias referenced an unknown anchor: missing'
+    error = assert_raise(Psych::AnchorNotDefined) { Psych.load_stream(yaml, filename: 'stream.yml') }
+    assert_equal expected, error.message
+
+    first = []
+    error = assert_raise(Psych::AnchorNotDefined) do
+      Psych.load_stream(yaml, filename: 'stream.yml') { |doc| first << doc }
+    end
+    assert_equal ['first'], first
+    assert_equal expected, error.message
+
+    error = assert_raise(Psych::AnchorNotDefined) do
+      Psych.safe_load_stream(yaml, filename: 'stream.yml', aliases: true)
+    end
+    assert_equal expected, error.message
+  end
+
   def test_load_file_freeze
     Tempfile.create(['yikes', 'yml']) {|t|
       t.binmode
