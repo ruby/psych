@@ -25,6 +25,22 @@ module Psych
       assert_cycle :"1"
     end
 
+    def test_cycle_newline
+      assert_cycle :"\n"
+      assert_cycle :"foo\nbar"
+      assert_cycle :"foo\n"
+      assert_equal({ "foo\nbar": 1 }, Psych.unsafe_load(Psych.dump({ "foo\nbar": 1 })))
+    end
+
+    def test_cycle_surrounding_quotes
+      assert_cycle :"'foo'"
+      assert_cycle :'"foo"'
+      assert_cycle :"'foo' bar"
+      assert_cycle :"''"
+      assert_cycle :"foo's"
+      assert_cycle :"'"
+    end
+
     def test_load_quoted
       assert_equal :"1", Psych.load("--- :'1'\n")
     end

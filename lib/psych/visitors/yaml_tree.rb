@@ -403,8 +403,10 @@ module Psych
       end
 
       def visit_Symbol o
-        if o.empty?
-          @emitter.scalar "", nil, '!ruby/symbol', false, false, Nodes::Scalar::ANY
+        # The scanner reads ":..." with a newline as a String, and drops the
+        # quotes of ":'...'" and ':"..."', so these need an explicit tag.
+        if o.empty? || o.match?(/\n|\A(["']).*\1/)
+          @emitter.scalar o.to_s, nil, '!ruby/symbol', false, false, Nodes::Scalar::ANY
         else
           @emitter.scalar ":#{o}", nil, nil, true, false, Nodes::Scalar::ANY
         end
