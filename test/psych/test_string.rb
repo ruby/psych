@@ -105,6 +105,17 @@ module Psych
       assert_equal str, Psych.load(yaml)
     end
 
+    def test_not_folded_when_longer_than_line_width_with_leading_whitespace
+      [" ", "  ", "\t"].each do |space|
+        str = "#{space}Lorem ipsum dolor sit, consectetur"
+        yaml = Psych.dump str, line_width: 12
+        assert_equal str, Psych.load(yaml)
+
+        yaml = Psych.dump({ "text" => [str] }, line_width: 12)
+        assert_equal({ "text" => [str] }, Psych.load(yaml))
+      end
+    end
+
     # http://yaml.org/spec/1.2/2009-07-21/spec.html#id2593651
     def test_folded_strip_when_longer_than_line_width_and_no_newlines
       str = "Lorem ipsum dolor sit amet, consectetur"

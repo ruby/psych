@@ -310,7 +310,9 @@ module Psych
           quote = false
         elsif o == 'y' || o == 'Y' || o == 'n' || o == 'N'
           style = Nodes::Scalar::DOUBLE_QUOTED
-        elsif @line_width && o.length > @line_width
+        elsif @line_width && o.length > @line_width && !o.start_with?(" ", "\t")
+          # A line that starts with a space or a tab is not folded when loading,
+          # so the added line breaks would become part of the string.
           style = Nodes::Scalar::FOLDED
         elsif o.match?(/^[^[:word:]][^"]*$/)
           style = Nodes::Scalar::DOUBLE_QUOTED
