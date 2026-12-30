@@ -3,6 +3,16 @@ require_relative 'helper'
 
 module Psych
   class TestJSONTree < TestCase
+    def test_long_strings_are_not_wrapped
+      require 'json'
+      long = "Antigua and Barbuda " * 8
+      with_newline = long + "\n" + "end"
+      [long, [long], {"value" => [long]}, with_newline].each do |data|
+        json = Psych.to_json(data)
+        assert_equal data, ::JSON.parse(json)
+      end
+    end
+
     def test_string
       assert_match(/"foo"/, Psych.to_json("foo"))
     end
