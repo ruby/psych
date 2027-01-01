@@ -101,7 +101,7 @@ module Psych
       internal = Encoding.default_internal
       handler = Transcoder.new(handler, internal) if internal && internal != Encoding::UTF_8
 
-      set_input yaml
+      set_input yaml, path
 
       while true
         type = _next_event
@@ -226,18 +226,18 @@ module Psych
       end
     end
 
-    def set_input yaml
+    def set_input yaml, path
       if yaml.respond_to?(:read)
         # A backend that cannot stream the encoding wants the input whole.
         accepted?(_set_io(yaml, io_encoding(yaml))) or
-          set_string(String.try_convert(yaml.read) || "")
+          set_string(String.try_convert(yaml.read) || "", path)
       else
         string = String.try_convert(yaml)
         unless string
           name = yaml.nil? || true == yaml || false == yaml ? yaml.inspect : yaml.class
           raise TypeError, "no implicit conversion of #{name} into String"
         end
-        set_string string
+        set_string string, path
       end
     end
 
@@ -253,11 +253,11 @@ module Psych
 
     # The backend reads the String as it is given, and refuses an encoding
     # it cannot read.  Anything else is transcoded to UTF-8 first.
-    def set_string string
+    def set_string string, path
       encoding = STRING_ENCODINGS[string.encoding]
       return if encoding && accepted?(_set_string(frozen(string), encoding))
 
-      accepted?(_set_string(frozen(to_utf8(string)), UTF8)) or
+      accepted?(_set_string(frozen(to_utf8(string, path)), UTF8)) or
         raise Psych::Exception, "the parser cannot read UTF-8"
     end
 
@@ -274,10 +274,21 @@ module Psych
       string.frozen? ? string : string.dup.freeze
     end
 
-    # A String that cannot be transcoded is parsed as it is.
-    def to_utf8 string
+    # A String that cannot be transcoded is parsed as it is, except an invalid
+    # UTF-16 or UTF-32 String, whose BOM-stripped bytes would otherwise look
+    # like UTF-8.
+    UNICODE_ENCODINGS = [
+      Encoding::UTF_16LE, Encoding::UTF_16BE,
+      Encoding::UTF_32LE, Encoding::UTF_32BE,
+    ].freeze
+    private_constant :UNICODE_ENCODINGS
+
+    def to_utf8 string, path
       string.encode Encoding::UTF_8
     rescue EncodingError
+      if UNICODE_ENCODINGS.include?(string.encoding)
+        raise SyntaxError.new(path, 1, 1, 0, "invalid #{string.encoding} character", nil)
+      end
       string
     end
 
