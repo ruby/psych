@@ -55,6 +55,24 @@ module Psych
       assert_equal str, loaded
     end
 
+    def test_invalid_utf16_encoding
+      src = "\xFE\xFF!ruby/regcxpi_n".dup.force_encoding("UTF-16BE")
+      r, w = IO.pipe
+      r.binmode
+      r.set_encoding("UTF-16BE")
+      w.binmode
+      w.write(src)
+      w.close
+
+      [src, StringIO.new(src), r].each do |input|
+        assert_raise Psych::SyntaxError do
+          Psych.parse_stream(input).to_ruby
+        end
+      end
+    ensure
+      r.close if r
+    end
+
     def test_io_shiftjis
       Tempfile.create(['shiftjis', 'yml'], :encoding => 'SHIFT_JIS') {|t|
         t.write '--- こんにちは！'
