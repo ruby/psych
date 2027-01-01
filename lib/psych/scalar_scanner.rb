@@ -129,6 +129,11 @@ module Psych
 
       date, time = *(string.split(/[Tt]|\s+/, 2))
       (yy, m, dd) = date.match(/^(-?\d{4})-(\d{1,2})-(\d{1,2})/).captures.map { |x| x.to_i }
+      # Time.utc normalizes a day past the end of the month (e.g.
+      # 2024-02-30 becomes 2024-03-01), so reject non-existent dates
+      # here, as the date-only branch in #tokenize does.
+      raise ArgumentError, 'invalid date' unless Date.valid_date?(yy, m, dd, Date::GREGORIAN)
+
       md = time.match(/(\d+:\d+:\d+)(?:\.(\d*))?\s*(Z|[-+]\d+(:\d\d)?)?/)
 
       (hh, mm, ss) = md[1].split(':').map { |x| x.to_i }
